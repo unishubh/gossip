@@ -1,6 +1,7 @@
 require("dotenv").config();
 
 const app = require("./app");
+const db = require("./config/db");
 const { initDatabase } = require("./services/dbService");
 const { ensureLeadsCsvFile } = require("./services/leadService");
 
@@ -19,9 +20,30 @@ if (missingEnvVars.length > 0) {
   );
 }
 
+if (!process.env.WABA_ID && !process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) {
+  console.warn(
+    "Startup warning: WABA_ID is not set (required to fetch approved templates)"
+  );
+}
+
 initDatabase();
 ensureLeadsCsvFile();
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on ${PORT}`);
 });
+
+function gracefulShutdown(signal) {
+  console.log(`Received ${signal}, closing server and SQLite database...`);
+  server.close(() => {
+    try {
+      db.close();
+    } catch (err) {
+      console.error("Error closing SQLite database:", err.message);
+    }
+    process.exit(0);
+  });
+}
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));

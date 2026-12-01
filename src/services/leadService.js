@@ -1,16 +1,10 @@
 const fs = require("fs");
 const path = require("path");
+const { dataDirectory, ensureDataDirectory } = require("../config/paths");
 const { run, all } = require("./dbService");
 const { appendLeadToGoogleSheet } = require("./googleSheetService");
 
-const dataDirectory = path.join(process.cwd(), "data");
 const leadsCsvPath = path.join(dataDirectory, "leads.csv");
-
-function ensureDirectoryExists() {
-  if (!fs.existsSync(dataDirectory)) {
-    fs.mkdirSync(dataDirectory, { recursive: true });
-  }
-}
 
 function escapeCsvField(field) {
   if (field === null || field === undefined) return '""';
@@ -19,7 +13,7 @@ function escapeCsvField(field) {
 }
 
 function ensureLeadsCsvFile() {
-  ensureDirectoryExists();
+  ensureDataDirectory();
   if (!fs.existsSync(leadsCsvPath)) {
     // Write UTF-8 BOM (\uFEFF) so Excel opens UTF-8 characters seamlessly
     const header = "\uFEFFName,Phone,Trigger Message,Captured At\n";

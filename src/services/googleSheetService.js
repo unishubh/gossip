@@ -1,13 +1,11 @@
 const fs = require("fs");
 const path = require("path");
+const { dataDirectory, ensureDataDirectory } = require("../config/paths");
 
-const settingsPath = path.join(process.cwd(), "data", "settings.json");
+const settingsPath = path.join(dataDirectory, "settings.json");
 
 function ensureSettingsFile() {
-  const dir = path.dirname(settingsPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  ensureDataDirectory();
   if (!fs.existsSync(settingsPath)) {
     fs.writeFileSync(settingsPath, JSON.stringify({}, null, 2), "utf8");
   }

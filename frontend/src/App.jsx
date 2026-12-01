@@ -49,6 +49,17 @@ function formatDate(value) {
   }).format(date);
 }
 
+function normalizePhoneForWhatsApp(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10) {
+    return `91${digits}`;
+  }
+  return digits;
+}
+
 function buildTestPayload({ to, templateName, languageCode, params }) {
   return {
     to,
@@ -100,6 +111,11 @@ export default function App() {
     templateName: "",
     languageCode: "en_US",
     file: null
+  });
+  const [templatesState, setTemplatesState] = useState({
+    loading: false,
+    error: "",
+    data: []
   });
   const [isDragOver, setIsDragOver] = useState(false);
   const [campaignState, setCampaignState] = useState({
@@ -160,6 +176,8 @@ export default function App() {
   useEffect(() => {
     if (activeView === "campaigns") {
       fetchCampaigns();
+    } else if (activeView === "campaign") {
+      fetchApprovedTemplates();
     } else if (activeView === "leads") {
       fetchLeads();
       fetchGoogleSheetConfig();
@@ -168,7 +186,7 @@ export default function App() {
 
   // Generate QR Code whenever phone or trigger keyword changes
   useEffect(() => {
-    const cleanPhone = qrForm.phone.replace(/\D/g, "");
+    const cleanPhone = normalizePhoneForWhatsApp(qrForm.phone);
     const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(qrForm.triggerText)}`;
     QRCode.toDataURL(waUrl, {
       width: 420,
@@ -289,6 +307,26 @@ export default function App() {
     }
   }
 
+  async function fetchApprovedTemplates() {
+    setTemplatesState((curr) => ({ ...curr, loading: true, error: "" }));
+    try {
+      const result = await requestJson("/templates");
+      const templates = Array.isArray(result?.data) ? result.data : [];
+      setTemplatesState({
+        loading: false,
+        error: "",
+        data: templates
+      });
+    } catch (error) {
+      console.error("Failed to fetch approved templates", error);
+      setTemplatesState({
+        loading: false,
+        error: error.message || "Failed to fetch approved templates",
+        data: []
+      });
+    }
+  }
+
   async function fetchLeads() {
     setLeadsState((curr) => ({ ...curr, loading: true, error: "" }));
     try {
@@ -404,6 +442,20 @@ export default function App() {
     }
   }
 
+  function handleCampaignTemplateSelect(templateId) {
+    const selected = templatesState.data.find((tpl) => tpl.id === templateId);
+    if (!selected) {
+      setCampaignForm((curr) => ({ ...curr, templateName: "" }));
+      return;
+    }
+
+    setCampaignForm((curr) => ({
+      ...curr,
+      templateName: selected.name,
+      languageCode: selected.language || curr.languageCode
+    }));
+  }
+
   async function handleStartCampaign(event) {
     event.preventDefault();
 
@@ -411,6 +463,16 @@ export default function App() {
       setCampaignState({
         loading: false,
         error: "Please select or drop a valid CSV file before launching.",
+        startedCampaignId: "",
+        response: null
+      });
+      return;
+    }
+
+    if (!campaignForm.templateName.trim()) {
+      setCampaignState({
+        loading: false,
+        error: "Please select an approved Meta template before launching.",
         startedCampaignId: "",
         response: null
       });
@@ -495,6 +557,15 @@ export default function App() {
     });
   }
 
+  const selectedTemplateObj =
+    templatesState.data.find(
+      (tpl) =>
+        tpl.name === campaignForm.templateName &&
+        tpl.language === campaignForm.languageCode
+    ) ||
+    templatesState.data.find((tpl) => tpl.name === campaignForm.templateName);
+  const selectedTemplateValue = selectedTemplateObj ? selectedTemplateObj.id : "";
+
   const campaigns = campaignListState.data;
   const filteredCampaigns = campaigns.filter((item) => {
     const matchesSearch =
@@ -519,7 +590,7 @@ export default function App() {
     ? Math.min(100, Math.round(((statusData.delivered + statusData.failed) / statusData.total) * 100))
     : 0;
 
-  const cleanPhone = qrForm.phone.replace(/\D/g, "");
+  const cleanPhone = normalizePhoneForWhatsApp(qrForm.phone);
   const waDeepLink = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(qrForm.triggerText)}`;
 
   const pageMeta = {
@@ -1307,8 +1378,8 @@ export default function App() {
                 <div className="checklist-item">
                   <div className="check-icon">✓</div>
                   <div>
-                    <strong>Country Code Required</strong>
-                    <p>Numbers must include country codes without plus signs or spaces (e.g., <code>919580174041</code>).</p>
+                    <strong>Auto Country Code (+91)</strong>
+                    <p>10-digit numbers automatically default to <code>91</code> (e.g., <code>9580174041</code> → <code>919580174041</code>). International numbers with country codes are also kept as-is.</p>
                   </div>
                 </div>
 
@@ -1412,18 +1483,45 @@ phone,param1,param2,param3
 
                 <div className="input-grid">
                   <div className="input-group">
-                    <label>
-                      <span className="label-text">Meta Template Name</span>
-                      <span className="label-req">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={campaignForm.templateName}
-                      onChange={(e) => setCampaignForm((curr) => ({ ...curr, templateName: e.target.value }))}
-                      placeholder="e.g. seminar_feedback or order_update"
+                    <div className="label-row">
+                      <label htmlFor="campaign-template-select">
+                        <span className="label-text">Meta Template Name</span>
+                        <span className="label-req">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="inline-refresh-btn"
+                        onClick={fetchApprovedTemplates}
+                        disabled={templatesState.loading}
+                        title="Refresh approved templates from Meta"
+                      >
+                        {templatesState.loading ? "Syncing..." : "↻ Refresh"}
+                      </button>
+                    </div>
+                    <select
+                      id="campaign-template-select"
+                      className="text-input select-input"
+                      value={selectedTemplateValue}
+                      onChange={(e) => handleCampaignTemplateSelect(e.target.value)}
+                      disabled={templatesState.loading}
                       required
-                    />
+                    >
+                      <option value="">
+                        {templatesState.loading
+                          ? "Loading approved templates..."
+                          : templatesState.data.length > 0
+                            ? "Select an approved template..."
+                            : "No approved templates available"}
+                      </option>
+                      {templatesState.data.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} ({tpl.language})
+                        </option>
+                      ))}
+                    </select>
+                    {templatesState.error && (
+                      <span className="field-error-hint">{templatesState.error}</span>
+                    )}
                   </div>
 
                   <div className="input-group">
@@ -1510,7 +1608,7 @@ phone,param1,param2,param3
               <form onSubmit={handleSendTest} className="test-form">
                 <div className="input-group">
                   <label>
-                    <span className="label-text">Recipient Phone (Country code + digits)</span>
+                    <span className="label-text">Recipient Phone (auto-adds 91 if omitted)</span>
                     <span className="label-req">*</span>
                   </label>
                   <input
