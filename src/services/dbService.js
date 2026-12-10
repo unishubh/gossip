@@ -32,8 +32,12 @@ function all(query, params = []) {
   }
 }
 
+function transaction(fn) {
+  return db.transaction(fn);
+}
+
 function initDatabase() {
-  try {
+  const runMigration = transaction(() => {
     db.exec(`
       CREATE TABLE IF NOT EXISTS campaigns (
         id TEXT PRIMARY KEY,
@@ -96,15 +100,71 @@ function initDatabase() {
         ON campaign_recipients(campaign_id);
       CREATE INDEX IF NOT EXISTS idx_campaign_recipients_message_id
         ON campaign_recipients(message_id);
+      CREATE INDEX IF NOT EXISTS idx_campaign_recipients_campaign_status
+        ON campaign_recipients(campaign_id, status);
+      CREATE INDEX IF NOT EXISTS idx_messages_campaign_id
+        ON messages(campaign_id);
+      CREATE INDEX IF NOT EXISTS idx_message_status_events_message_id
+        ON message_status_events(message_id);
+
+      CREATE TABLE IF NOT EXISTS audiences (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        total_contacts INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS audience_contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        audience_id TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        params TEXT DEFAULT '[]',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (audience_id) REFERENCES audiences(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audience_contacts_audience_id
+        ON audience_contacts(audience_id);
+
+      CREATE TABLE IF NOT EXISTS workspace_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
     `);
 
     ensureColumnExists("campaigns", "queued", "INTEGER DEFAULT 0");
+    ensureColumnExists("campaigns", "language_code", "TEXT DEFAULT 'en_US'");
+    ensureColumnExists("campaigns", "parameter_format", "TEXT DEFAULT 'POSITIONAL'");
+    ensureColumnExists("campaigns", "param_names", "TEXT DEFAULT '[]'");
+    ensureColumnExists("campaigns", "header_config", "TEXT DEFAULT NULL");
+    ensureColumnExists("campaigns", "button_config", "TEXT DEFAULT NULL");
+    ensureColumnExists("campaigns", "audience_id", "TEXT REFERENCES audiences(id) ON DELETE SET NULL");
+    ensureColumnExists("campaigns", "scheduled_at", "DATETIME DEFAULT NULL");
+    ensureColumnExists("campaigns", "updated_at", "DATETIME DEFAULT NULL");
+
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_campaigns_status_scheduled
+        ON campaigns(status, scheduled_at);
+    `);
+  });
+
+  try {
+    runMigration();
   } catch (error) {
     console.error("Database initialization error:", error.stack || error);
+    throw error;
   }
 }
 
+const VALID_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
 function ensureColumnExists(tableName, columnName, definition) {
+  if (!VALID_IDENTIFIER_RE.test(tableName) || !VALID_IDENTIFIER_RE.test(columnName)) {
+    throw new Error(`Invalid SQL identifier: ${tableName}.${columnName}`);
+  }
+
   try {
     const columns = all(`PRAGMA table_info(${tableName})`);
     const exists = columns.some((column) => column.name === columnName);
@@ -117,6 +177,7 @@ function ensureColumnExists(tableName, columnName, definition) {
       tableName,
       columnName
     });
+    throw error;
   }
 }
 
@@ -124,5 +185,6 @@ module.exports = {
   run,
   get,
   all,
+  transaction,
   initDatabase
 };
