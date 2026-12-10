@@ -1673,6 +1673,303 @@ pre,
 }
 
 /* ==========================================================================
+   WhatsApp Template Preview Enhancements & Dynamic CSV Studio
+   ========================================================================== */
+
+.wa-preview-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.wa-preview-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 320px;
+  padding: 0.4rem 0.65rem;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid var(--panel-border);
+  border-radius: 0.7rem;
+}
+
+.wa-preview-mode-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.wa-mode-pills {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.wa-mode-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.22rem 0.55rem;
+  border-radius: 0.45rem;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: all 140ms ease;
+}
+
+.wa-mode-pill.active {
+  background: rgba(37, 211, 102, 0.2);
+  color: #25d366;
+}
+
+.phone-device-mockup.is-empty {
+  opacity: 0.85;
+}
+
+.wa-empty-preview {
+  margin: auto 0.5rem;
+  text-align: center;
+  padding: 1.25rem 1rem;
+  border-radius: 0.75rem;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.wa-empty-preview strong {
+  font-size: 0.84rem;
+  color: #e9edef;
+}
+
+.wa-empty-preview p {
+  font-size: 0.74rem;
+  color: #8696a0;
+  line-height: 1.4;
+}
+
+.wa-message-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+  width: 100%;
+}
+
+.wa-template-tag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.wa-category-chip {
+  font-size: 0.58rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: 0.25rem;
+  background: rgba(255, 255, 255, 0.12);
+  color: #e9edef;
+}
+
+.wa-header-text {
+  display: block;
+  font-size: 0.84rem;
+  color: #ffffff;
+  line-height: 1.35;
+}
+
+.wa-media-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.45rem;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px dashed rgba(255, 255, 255, 0.2);
+}
+
+.wa-media-badge {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: #fbbf24;
+  letter-spacing: 0.04em;
+}
+
+.wa-media-note {
+  font-size: 0.68rem;
+  color: rgba(233, 237, 239, 0.75);
+}
+
+.wa-body-pre {
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+.wa-param-highlight.live {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.15);
+}
+
+.wa-param-highlight.raw {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.wa-footer-caption {
+  font-size: 0.72rem;
+  color: rgba(233, 237, 239, 0.7);
+  line-height: 1.3;
+}
+
+.wa-buttons-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  width: 88%;
+}
+
+.wa-template-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  background: #202c33;
+  color: #53bdeb;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.48rem 0.65rem;
+  border-radius: 0.45rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.wa-btn-dyn-tag {
+  font-size: 0.6rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.25rem;
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.sample-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.download-sample-btn {
+  background: rgba(37, 211, 102, 0.16);
+  color: #25d366;
+  border: 1px solid rgba(37, 211, 102, 0.3);
+}
+
+.csv-schema-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.65rem 0;
+}
+
+.schema-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.38rem 0.6rem;
+  border-radius: 0.55rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid var(--panel-border);
+}
+
+.schema-chip.required-phone {
+  border-color: rgba(37, 211, 102, 0.35);
+}
+
+.schema-chip strong {
+  font-size: 0.76rem;
+  color: #ffffff;
+  font-family: "JetBrains Mono", monospace;
+}
+
+.schema-chip small {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.zero-param-note {
+  font-size: 0.78rem;
+  color: #4ade80;
+  margin: 0.35rem 0 0.5rem;
+}
+
+.step-label-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.step-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(37, 211, 102, 0.18);
+  color: #25d366;
+  border: 1px solid rgba(37, 211, 102, 0.3);
+}
+
+.alert-banner.warning {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+
+.csv-validation-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.csv-validation-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 0.65rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.csv-validation-banner.neutral {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--panel-border);
+  color: var(--text-secondary);
+}
+
+.csv-validation-banner.good {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: #6ee7b7;
+}
+
+.csv-validation-banner.warning {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+
+.csv-validation-banner.error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+/* ==========================================================================
    Live Monitor & Telemetry Cockpit
    ========================================================================== */
 

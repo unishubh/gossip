@@ -20,7 +20,14 @@ const MESSAGE_DELAY_MS = 2000;
 const queue = [];
 let processing = false;
 
-function enqueueCampaignMessages({ campaignId, templateName, languageCode, rows }) {
+function enqueueCampaignMessages({
+  campaignId,
+  templateName,
+  languageCode,
+  parameterFormat = "POSITIONAL",
+  paramNames = [],
+  rows
+}) {
   for (const row of rows) {
     queue.push({
       recordId: row.recordId || null,
@@ -28,6 +35,8 @@ function enqueueCampaignMessages({ campaignId, templateName, languageCode, rows 
       phoneNumber: row.phone,
       templateName,
       languageCode,
+      parameterFormat,
+      paramNames,
       params: row.params,
       attempt: 0
     });
@@ -58,6 +67,8 @@ async function processQueue() {
         phoneNumber: item.phoneNumber,
         templateName: item.templateName,
         languageCode: item.languageCode,
+        parameterFormat: item.parameterFormat,
+        paramNames: item.paramNames,
         params: item.params
       });
       const messageId = response?.data?.messages?.[0]?.id || null;

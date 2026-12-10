@@ -16,6 +16,17 @@ const {
 } = require("../services/campaignRecordService");
 const { parseCampaignCsvFile } = require("../utils/csv.parser");
 
+function parseJsonArrayField(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 async function createCampaignFromUpload(req, res) {
   if (!req.file) {
     return res.status(400).json({
@@ -30,6 +41,15 @@ async function createCampaignFromUpload(req, res) {
     typeof req.body.languageCode === "string" && req.body.languageCode.trim()
       ? req.body.languageCode.trim()
       : "en_US";
+  const parameterFormat =
+    typeof req.body.parameterFormat === "string" && req.body.parameterFormat.trim()
+      ? req.body.parameterFormat.trim().toUpperCase()
+      : "POSITIONAL";
+  const paramNames = parseJsonArrayField(req.body.paramNames);
+  const expectedParamCount =
+    req.body.expectedParamCount !== undefined && req.body.expectedParamCount !== ""
+      ? Number(req.body.expectedParamCount)
+      : undefined;
 
   if (!templateName) {
     return res.status(400).json({
@@ -41,7 +61,15 @@ async function createCampaignFromUpload(req, res) {
   try {
     const fileContent = await readFile(req.file.path, "utf8");
     const { total, validRows, invalidRows } = parseCampaignCsvFile(
-      fileContent
+      fileContent,
+      {
+        parameterFormat,
+        paramNames,
+        expectedParamCount: Number.isFinite(expectedParamCount)
+          ? expectedParamCount
+          : undefined,
+        hasExpectedSchema: req.body.expectedParamCount !== undefined
+      }
     );
 
     if (total === 0) {
@@ -86,6 +114,8 @@ async function createCampaignFromUpload(req, res) {
         campaignId: campaign.id,
         templateName,
         languageCode,
+        parameterFormat,
+        paramNames,
         rows: validRows
       });
     } else {
@@ -177,8 +207,60 @@ async function listAllCampaignRecordsHandler(req, res) {
   });
 }
 
+async function previewCampaignCsv(req, res) {
+  if (!req.file || !req.file.buffer) {
+    return res.status(400).json({
+      success: false,
+      error: "CSV file is required"
+    });
+  }
+
+  const parameterFormat =
+    typeof req.body?.parameterFormat === "string" && req.body.parameterFormat.trim()
+      ? req.body.parameterFormat.trim().toUpperCase()
+      : "POSITIONAL";
+  const paramNames = parseJsonArrayField(req.body?.paramNames);
+  const expectedParamCount =
+    req.body?.expectedParamCount !== undefined && req.body.expectedParamCount !== ""
+      ? Number(req.body.expectedParamCount)
+      : undefined;
+
+  try {
+    const fileContent = req.file.buffer.toString("utf8");
+    const parsed = parseCampaignCsvFile(fileContent, {
+      parameterFormat,
+      paramNames,
+      expectedParamCount: Number.isFinite(expectedParamCount)
+        ? expectedParamCount
+        : undefined,
+      hasExpectedSchema: req.body?.expectedParamCount !== undefined
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        total: parsed.total,
+        validCount: parsed.validRows.length,
+        invalidCount: parsed.invalidRows.length,
+        hasHeaderRow: parsed.hasHeaderRow,
+        headers: parsed.headers,
+        headerWarning: parsed.headerWarning,
+        missingColumns: parsed.missingColumns,
+        firstRow: parsed.validRows[0] || null,
+        sampleInvalidRows: parsed.invalidRows.slice(0, 5)
+      }
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      error: error.message || "Failed to parse CSV"
+    });
+  }
+}
+
 module.exports = {
   createCampaignFromUpload,
+  previewCampaignCsv,
   getCampaignStatus,
   listCampaignsHandler,
   getCampaignRecordsHandler,

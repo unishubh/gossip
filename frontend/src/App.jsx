@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import BASE_URL from "./config";
+import WhatsAppTemplatePreview from "./components/WhatsAppTemplatePreview";
 
 const defaultTestParam = () => ({ id: crypto.randomUUID(), value: "" });
 const pollingIntervalMs = 4000;
@@ -64,25 +65,95 @@ function normalizePhoneForWhatsApp(value) {
   return digits;
 }
 
-function buildTestPayload({ to, templateName, languageCode, params }) {
-  return {
+function getTemplateCsvHeaders(template) {
+  const params = template?.schema?.body?.params || [];
+  if (params.length === 0) {
+    return ["phone"];
+  }
+  if (template?.schema?.parameterFormat === "NAMED") {
+    return ["phone", ...params.map((p) => p.key)];
+  }
+  return ["phone", ...params.map((_, i) => `param${i + 1}`)];
+}
+
+function escapeCsvCell(value) {
+  const str = String(value ?? "");
+  if (/[",\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function buildSampleCsvContent(template) {
+  const headers = getTemplateCsvHeaders(template);
+  const params = template?.schema?.body?.params || [];
+  const sampleRow1 = [
+    "919580174041",
+    ...params.map((p, i) => p.example || `sample_${i + 1}`)
+  ];
+  const sampleRow2 = [
+    "919876543210",
+    ...params.map((p, i) => p.example || `sample_${i + 1}`)
+  ];
+
+  return [
+    headers.map(escapeCsvCell).join(","),
+    sampleRow1.map(escapeCsvCell).join(","),
+    sampleRow2.map(escapeCsvCell).join(",")
+  ].join("\n");
+}
+
+function downloadSampleCsv(template) {
+  const content = buildSampleCsvContent(template);
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${template?.name || "campaign"}_sample.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function buildTestPayload({
+  to,
+  templateName,
+  languageCode,
+  params,
+  parameterFormat = "POSITIONAL",
+  paramNames = []
+}) {
+  const isNamed = String(parameterFormat || "POSITIONAL").toUpperCase() === "NAMED";
+  const builtParams = params
+    .map((param, idx) => ({
+      text: param.value.trim(),
+      name: param.name || paramNames[idx] || ""
+    }))
+    .filter((item) => Boolean(item.text))
+    .map((item) => {
+      const entry = { type: "text", text: item.text };
+      if (isNamed && item.name) {
+        entry.parameter_name = item.name;
+      }
+      return entry;
+    });
+
+  const payload = {
     to,
     type: "template",
     templateName,
-    languageCode,
-    components: [
+    languageCode
+  };
+
+  if (builtParams.length > 0) {
+    payload.components = [
       {
         type: "body",
-        parameters: params
-          .map((param) => param.value.trim())
-          .filter(Boolean)
-          .map((text) => ({
-            type: "text",
-            text
-          }))
+        parameters: builtParams
       }
-    ]
-  };
+    ];
+  }
+
+  return payload;
 }
 
 export default function App() {
@@ -95,14 +166,12 @@ export default function App() {
   // Send Test State
   const [testForm, setTestForm] = useState({
     to: "919580174041",
-    templateName: "seminar_feedback",
+    templateName: "",
     languageCode: "en_US"
   });
+  const [useCustomTestTemplate, setUseCustomTestTemplate] = useState(false);
   const [testParams, setTestParams] = useState([
-    { id: "1", value: "Shubham" },
-    { id: "2", value: "visit to our seminar" },
-    { id: "3", value: "March 19, 2026" },
-    { id: "4", value: "5" }
+    { id: "1", name: "1", value: "" }
   ]);
   const [testState, setTestState] = useState({
     loading: false,
@@ -120,6 +189,12 @@ export default function App() {
     loading: false,
     error: "",
     data: []
+  });
+  const [campaignPreviewMode, setCampaignPreviewMode] = useState("example");
+  const [csvPreviewState, setCsvPreviewState] = useState({
+    loading: false,
+    error: "",
+    data: null
   });
   const [isDragOver, setIsDragOver] = useState(false);
   const [campaignState, setCampaignState] = useState({
@@ -187,7 +262,7 @@ export default function App() {
   useEffect(() => {
     if (activeView === "campaigns") {
       fetchCampaigns();
-    } else if (activeView === "campaign") {
+    } else if (activeView === "campaign" || activeView === "test") {
       fetchApprovedTemplates();
     } else if (activeView === "leads") {
       fetchLeads();
@@ -451,12 +526,30 @@ export default function App() {
     });
 
     try {
+      const selectedTestTpl = !useCustomTestTemplate
+        ? templatesState.data.find(
+            (tpl) =>
+              tpl.name === testForm.templateName &&
+              tpl.language === testForm.languageCode
+          ) ||
+          templatesState.data.find((tpl) => tpl.name === testForm.templateName)
+        : null;
+
+      const payload = buildTestPayload({
+        ...testForm,
+        params: testParams,
+        parameterFormat: selectedTestTpl?.parameterFormat || "POSITIONAL",
+        paramNames: (selectedTestTpl?.schema?.body?.params || []).map(
+          (p) => p.key
+        )
+      });
+
       const result = await requestJson("/send-test", {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
         },
-        body: JSON.stringify(buildTestPayload({ ...testForm, params: testParams }))
+        body: JSON.stringify(payload)
       });
 
       setTestState({
@@ -474,10 +567,58 @@ export default function App() {
     }
   }
 
+  async function runCsvPreview(file, templateObj) {
+    if (!file) {
+      setCsvPreviewState({ loading: false, error: "", data: null });
+      return;
+    }
+
+    const bodyParams = templateObj?.schema?.body?.params || [];
+    const formData = new FormData();
+    formData.append("file", file);
+
+    if (templateObj?.schema) {
+      formData.append(
+        "parameterFormat",
+        templateObj.schema.parameterFormat || "POSITIONAL"
+      );
+      formData.append(
+        "paramNames",
+        JSON.stringify(bodyParams.map((p) => p.key))
+      );
+      formData.append("expectedParamCount", String(bodyParams.length));
+    }
+
+    setCsvPreviewState({ loading: true, error: "", data: null });
+    try {
+      const result = await requestJson("/campaign/preview", {
+        method: "POST",
+        body: formData
+      });
+      setCsvPreviewState({
+        loading: false,
+        error: "",
+        data: result.data || null
+      });
+      if (result.data?.firstRow) {
+        setCampaignPreviewMode("csv");
+      }
+    } catch (error) {
+      setCsvPreviewState({
+        loading: false,
+        error: error.message || "Could not preview CSV",
+        data: null
+      });
+    }
+  }
+
   function handleCampaignTemplateSelect(templateId) {
     const selected = templatesState.data.find((tpl) => tpl.id === templateId);
     if (!selected) {
       setCampaignForm((curr) => ({ ...curr, templateName: "" }));
+      if (campaignForm.file) {
+        runCsvPreview(campaignForm.file, null);
+      }
       return;
     }
 
@@ -486,6 +627,36 @@ export default function App() {
       templateName: selected.name,
       languageCode: selected.language || curr.languageCode
     }));
+
+    if (campaignForm.file) {
+      runCsvPreview(campaignForm.file, selected);
+    } else {
+      setCampaignPreviewMode("example");
+    }
+  }
+
+  function handleTestTemplateSelect(templateId) {
+    const selected = templatesState.data.find((tpl) => tpl.id === templateId);
+    if (!selected) {
+      setTestForm((curr) => ({ ...curr, templateName: "" }));
+      return;
+    }
+
+    setTestForm((curr) => ({
+      ...curr,
+      templateName: selected.name,
+      languageCode: selected.language || curr.languageCode
+    }));
+
+    const schemaParams = selected.schema?.body?.params || [];
+    setTestParams(
+      schemaParams.map((p, idx) => ({
+        id: `${selected.id}-${p.key}-${idx}`,
+        name: p.key,
+        example: p.example || "",
+        value: p.example || ""
+      }))
+    );
   }
 
   async function handleStartCampaign(event) {
@@ -511,10 +682,30 @@ export default function App() {
       return;
     }
 
+    const activeTemplate =
+      templatesState.data.find(
+        (tpl) =>
+          tpl.name === campaignForm.templateName &&
+          tpl.language === campaignForm.languageCode
+      ) ||
+      templatesState.data.find((tpl) => tpl.name === campaignForm.templateName);
+
     const formData = new FormData();
     formData.append("file", campaignForm.file);
     formData.append("templateName", campaignForm.templateName.trim());
     formData.append("languageCode", campaignForm.languageCode.trim() || "en_US");
+    if (activeTemplate?.schema) {
+      const bodyParams = activeTemplate.schema.body?.params || [];
+      formData.append(
+        "parameterFormat",
+        activeTemplate.schema.parameterFormat || "POSITIONAL"
+      );
+      formData.append(
+        "paramNames",
+        JSON.stringify(bodyParams.map((p) => p.key))
+      );
+      formData.append("expectedParamCount", String(bodyParams.length));
+    }
 
     setCampaignState({
       loading: true,
@@ -557,6 +748,7 @@ export default function App() {
     const droppedFile = e.dataTransfer.files?.[0];
     if (droppedFile && droppedFile.name.endsWith(".csv")) {
       setCampaignForm((curr) => ({ ...curr, file: droppedFile }));
+      runCsvPreview(droppedFile, selectedTemplateObj);
     } else {
       setCampaignState((curr) => ({
         ...curr,
@@ -595,8 +787,28 @@ export default function App() {
         tpl.name === campaignForm.templateName &&
         tpl.language === campaignForm.languageCode
     ) ||
-    templatesState.data.find((tpl) => tpl.name === campaignForm.templateName);
+    templatesState.data.find((tpl) => tpl.name === campaignForm.templateName) ||
+    null;
   const selectedTemplateValue = selectedTemplateObj ? selectedTemplateObj.id : "";
+  const selectedTestTemplateObj = !useCustomTestTemplate
+    ? templatesState.data.find(
+        (tpl) =>
+          tpl.name === testForm.templateName &&
+          tpl.language === testForm.languageCode
+      ) ||
+      templatesState.data.find((tpl) => tpl.name === testForm.templateName) ||
+      null
+    : null;
+  const selectedTestTemplateValue = selectedTestTemplateObj
+    ? selectedTestTemplateObj.id
+    : "";
+  const unsupportedCampaignFeatures =
+    selectedTemplateObj?.schema?.unsupportedFeatures || [];
+  const missingCsvColumns = csvPreviewState.data?.missingColumns || [];
+  const isLaunchBlocked =
+    campaignState.loading ||
+    unsupportedCampaignFeatures.length > 0 ||
+    missingCsvColumns.length > 0;
 
   const campaigns = campaignListState.data;
   const filteredCampaigns = campaigns.filter((item) => {
@@ -1401,56 +1613,104 @@ export default function App() {
         {/* VIEW 2: LAUNCH NEW CAMPAIGN */}
         {activeView === "campaign" && (
           <div className="two-column-layout">
-            {/* Guide Card */}
+            {/* Live Template Studio (Mobile Preview + Dynamic CSV Schema) */}
             <div className="glass-panel guide-panel">
               <div className="guide-header">
-                <span className="badge-chip">Operator Checklist</span>
-                <h3>Campaign Best Practices</h3>
-                <p>Follow these guidelines to ensure maximum delivery rates and zero Meta policy rejections.</p>
+                <span className="badge-chip">Live Template Studio</span>
+                <h3>WhatsApp Preview & CSV Guide</h3>
+                <p>Inspect the exact message your recipients will receive and generate a matching CSV file.</p>
               </div>
 
-              <div className="checklist-items">
-                <div className="checklist-item">
-                  <div className="check-icon">✓</div>
-                  <div>
-                    <strong>Approved Meta Template</strong>
-                    <p>Ensure the template name matches your WhatsApp Manager template exactly.</p>
-                  </div>
-                </div>
-
-                <div className="checklist-item">
-                  <div className="check-icon">✓</div>
-                  <div>
-                    <strong>Auto Country Code (+91)</strong>
-                    <p>10-digit numbers automatically default to <code>91</code> (e.g., <code>9580174041</code> → <code>919580174041</code>). International numbers with country codes are also kept as-is.</p>
-                  </div>
-                </div>
-
-                <div className="checklist-item">
-                  <div className="check-icon">✓</div>
-                  <div>
-                    <strong>CSV Columns Format</strong>
-                    <p>First column must be <code>phone</code>, followed by dynamic parameters: <code>param1,param2,param3</code>.</p>
-                  </div>
-                </div>
-              </div>
+              <WhatsAppTemplatePreview
+                template={selectedTemplateObj}
+                recipientPhone={
+                  campaignPreviewMode === "csv" && csvPreviewState.data?.firstRow?.phone
+                    ? csvPreviewState.data.firstRow.phone
+                    : "+91 95801 74041"
+                }
+                paramValues={
+                  campaignPreviewMode === "csv" && csvPreviewState.data?.firstRow
+                    ? csvPreviewState.data.firstRow.params
+                    : null
+                }
+                previewMode={campaignPreviewMode}
+                hasCsvRow={Boolean(csvPreviewState.data?.firstRow)}
+                onPreviewModeChange={setCampaignPreviewMode}
+              />
 
               <div className="sample-csv-preview">
                 <div className="sample-header">
-                  <span>Sample CSV Format</span>
-                  <button
-                    className="sample-copy-btn"
-                    onClick={() => copyToClipboard("phone,param1,param2,param3\n919580174041,Shubham,VIP Pass,Hall A\n919876543210,Aarav,General,Hall B", "csv_sample")}
-                    type="button"
-                  >
-                    {copiedId === "csv_sample" ? "Copied!" : "Copy Template"}
-                  </button>
+                  <span>
+                    {selectedTemplateObj
+                      ? `Required CSV Columns (${selectedTemplateObj.schema?.parameterFormat || "POSITIONAL"})`
+                      : "CSV Format Guide"}
+                  </span>
+                  <div className="sample-actions-row">
+                    {selectedTemplateObj && (
+                      <button
+                        className="sample-copy-btn download-sample-btn"
+                        onClick={() => downloadSampleCsv(selectedTemplateObj)}
+                        type="button"
+                      >
+                        ↓ Sample CSV
+                      </button>
+                    )}
+                    <button
+                      className="sample-copy-btn"
+                      onClick={() =>
+                        copyToClipboard(
+                          selectedTemplateObj
+                            ? buildSampleCsvContent(selectedTemplateObj)
+                            : "phone,param1,param2,param3\n919580174041,Shubham,VIP Pass,Hall A",
+                          "csv_sample"
+                        )
+                      }
+                      type="button"
+                    >
+                      {copiedId === "csv_sample" ? "Copied!" : "Copy CSV"}
+                    </button>
+                  </div>
                 </div>
-                <pre className="code-block">
+
+                {selectedTemplateObj ? (
+                  <>
+                    <div className="csv-schema-chips">
+                      <span className="schema-chip required-phone">
+                        <strong>phone</strong>
+                        <small>10-digit auto +91</small>
+                      </span>
+                      {(selectedTemplateObj.schema?.body?.params || []).map((p, idx) => (
+                        <span className="schema-chip" key={p.key}>
+                          <strong>
+                            {selectedTemplateObj.schema?.parameterFormat === "NAMED"
+                              ? p.key
+                              : `param${idx + 1}`}
+                          </strong>
+                          <small>
+                            {`{{${p.key}}}`}
+                            {p.example ? ` • e.g. "${p.example}"` : ""}
+                          </small>
+                        </span>
+                      ))}
+                    </div>
+
+                    {(selectedTemplateObj.schema?.body?.params || []).length === 0 && (
+                      <p className="zero-param-note">
+                        ✓ Zero body variables needed — upload a CSV with only the <code>phone</code> column.
+                      </p>
+                    )}
+
+                    <pre className="code-block">
+                      {buildSampleCsvContent(selectedTemplateObj)}
+                    </pre>
+                  </>
+                ) : (
+                  <pre className="code-block">
 phone,param1,param2,param3
 919580174041,Shubham,VIP Pass,Hall A
 919876543210,Aarav,General,Hall B
-                </pre>
+                  </pre>
+                )}
               </div>
             </div>
 
@@ -1458,70 +1718,13 @@ phone,param1,param2,param3
             <div className="glass-panel form-panel-wrap">
               <div className="form-panel-header">
                 <h3>Launch Audience Broadcast</h3>
-                <p>Upload contacts and stream through the rate-limited dispatch engine.</p>
+                <p>Step 1: Select an approved template • Step 2: Upload matching CSV audience.</p>
               </div>
 
               <form onSubmit={handleStartCampaign} className="campaign-form">
-                {/* Drag and Drop Zone */}
-                <div
-                  className={`dropzone ${isDragOver ? "dragover" : ""} ${campaignForm.file ? "has-file" : ""}`}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragOver(true);
-                  }}
-                  onDragLeave={() => setIsDragOver(false)}
-                  onDrop={handleFileDrop}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".csv"
-                    style={{ display: "none" }}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) setCampaignForm((curr) => ({ ...curr, file: f }));
-                    }}
-                  />
-
-                  {campaignForm.file ? (
-                    <div className="file-selected-view">
-                      <div className="file-icon-wrap">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                          <polyline points="14 2 14 8 20 8" />
-                          <line x1="16" y1="13" x2="8" y2="13" />
-                          <line x1="16" y1="17" x2="8" y2="17" />
-                        </svg>
-                      </div>
-                      <div className="file-details">
-                        <strong>{campaignForm.file.name}</strong>
-                        <span>{(campaignForm.file.size / 1024).toFixed(1)} KB • CSV Audience</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="file-remove-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCampaignForm((curr) => ({ ...curr, file: null }));
-                        }}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="dropzone-idle">
-                      <div className="upload-arrow-glow">
-                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                          <polyline points="17 8 12 3 7 8" />
-                          <line x1="12" y1="3" x2="12" y2="15" />
-                        </svg>
-                      </div>
-                      <strong>Drop audience CSV here or click to browse</strong>
-                      <span>Supports UTF-8 CSV with phone and template parameter columns</span>
-                    </div>
-                  )}
+                <div className="step-label-bar">
+                  <span className="step-pill">Step 1</span>
+                  <span>Choose Approved Meta Template</span>
                 </div>
 
                 <div className="input-grid">
@@ -1582,10 +1785,136 @@ phone,param1,param2,param3
                   </div>
                 </div>
 
+                {unsupportedCampaignFeatures.length > 0 && (
+                  <div className="alert-banner warning">
+                    <span>
+                      ⚠ This template uses{" "}
+                      <strong>{unsupportedCampaignFeatures.join(", ")}</strong>, which requires runtime media/button inputs not yet supported for bulk CSV dispatch.
+                    </span>
+                  </div>
+                )}
+
+                <div className="step-label-bar">
+                  <span className="step-pill">Step 2</span>
+                  <span>Upload Audience CSV</span>
+                </div>
+
+                {/* Drag and Drop Zone */}
+                <div
+                  className={`dropzone ${isDragOver ? "dragover" : ""} ${campaignForm.file ? "has-file" : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={handleFileDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setCampaignForm((curr) => ({ ...curr, file: f }));
+                        runCsvPreview(f, selectedTemplateObj);
+                      }
+                    }}
+                  />
+
+                  {campaignForm.file ? (
+                    <div className="file-selected-view">
+                      <div className="file-icon-wrap">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                          <polyline points="14 2 14 8 20 8" />
+                          <line x1="16" y1="13" x2="8" y2="13" />
+                          <line x1="16" y1="17" x2="8" y2="17" />
+                        </svg>
+                      </div>
+                      <div className="file-details">
+                        <strong>{campaignForm.file.name}</strong>
+                        <span>{(campaignForm.file.size / 1024).toFixed(1)} KB • CSV Audience</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="file-remove-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCampaignForm((curr) => ({ ...curr, file: null }));
+                          setCsvPreviewState({ loading: false, error: "", data: null });
+                          setCampaignPreviewMode("example");
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="dropzone-idle">
+                      <div className="upload-arrow-glow">
+                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                          <polyline points="17 8 12 3 7 8" />
+                          <line x1="12" y1="3" x2="12" y2="15" />
+                        </svg>
+                      </div>
+                      <strong>Drop audience CSV here or click to browse</strong>
+                      <span>
+                        {selectedTemplateObj
+                          ? `Expects columns: ${getTemplateCsvHeaders(selectedTemplateObj).join(", ")}`
+                          : "Supports UTF-8 CSV with phone and template parameter columns"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {csvPreviewState.loading && (
+                  <div className="csv-validation-banner neutral">
+                    <div className="spinner small" />
+                    <span>Validating CSV columns and phone numbers...</span>
+                  </div>
+                )}
+
+                {csvPreviewState.error && (
+                  <div className="alert-banner error">
+                    <span>{csvPreviewState.error}</span>
+                  </div>
+                )}
+
+                {csvPreviewState.data && (
+                  <div className="csv-validation-stack">
+                    {csvPreviewState.data.headerWarning && (
+                      <div className="csv-validation-banner warning">
+                        <span>⚠ {csvPreviewState.data.headerWarning}</span>
+                      </div>
+                    )}
+
+                    {missingCsvColumns.length > 0 ? (
+                      <div className="csv-validation-banner error">
+                        <span>
+                          ✕ Missing required column(s):{" "}
+                          <code>{missingCsvColumns.join(", ")}</code>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="csv-validation-banner good">
+                        <span>
+                          ✓ Columns matched • {csvPreviewState.data.validCount} valid phone(s)
+                          {csvPreviewState.data.invalidCount > 0
+                            ? `, ${csvPreviewState.data.invalidCount} invalid`
+                            : ""}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   className="submit-broadcast-btn"
-                  disabled={campaignState.loading}
+                  disabled={isLaunchBlocked}
                 >
                   {campaignState.loading ? (
                     <>
@@ -1666,18 +1995,50 @@ phone,param1,param2,param3
 
                 <div className="input-grid">
                   <div className="input-group">
-                    <label>
-                      <span className="label-text">Template Name</span>
-                      <span className="label-req">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      className="text-input"
-                      value={testForm.templateName}
-                      onChange={(e) => setTestForm((curr) => ({ ...curr, templateName: e.target.value }))}
-                      placeholder="seminar_feedback"
-                      required
-                    />
+                    <div className="label-row">
+                      <label>
+                        <span className="label-text">Template Name</span>
+                        <span className="label-req">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="inline-refresh-btn"
+                        onClick={() => setUseCustomTestTemplate((curr) => !curr)}
+                      >
+                        {useCustomTestTemplate ? "Use Dropdown" : "Custom Name"}
+                      </button>
+                    </div>
+                    {useCustomTestTemplate ? (
+                      <input
+                        type="text"
+                        className="text-input"
+                        value={testForm.templateName}
+                        onChange={(e) => setTestForm((curr) => ({ ...curr, templateName: e.target.value }))}
+                        placeholder="seminar_feedback"
+                        required
+                      />
+                    ) : (
+                      <select
+                        className="text-input select-input"
+                        value={selectedTestTemplateValue}
+                        onChange={(e) => handleTestTemplateSelect(e.target.value)}
+                        disabled={templatesState.loading}
+                        required
+                      >
+                        <option value="">
+                          {templatesState.loading
+                            ? "Loading approved templates..."
+                            : templatesState.data.length > 0
+                              ? "Select an approved template..."
+                              : "No approved templates available"}
+                        </option>
+                        {templatesState.data.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.name} ({tpl.language})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
 
                   <div className="input-group">
@@ -1708,26 +2069,38 @@ phone,param1,param2,param3
                   </div>
 
                   <div className="params-list">
-                    {testParams.map((p, idx) => (
-                      <div className="param-item" key={p.id}>
-                        <span className="param-index">&#123;&#123;{idx + 1}&#125;&#125;</span>
-                        <input
-                          type="text"
-                          className="param-input"
-                          value={p.value}
-                          onChange={(e) => updateParam(p.id, e.target.value)}
-                          placeholder={`Value for {{${idx + 1}}}`}
-                        />
-                        <button
-                          type="button"
-                          className="param-remove-btn"
-                          onClick={() => removeParamField(p.id)}
-                          title="Remove field"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
+                    {testParams.length === 0 ? (
+                      <p className="zero-param-note">
+                        ✓ This template requires zero body parameters.
+                      </p>
+                    ) : (
+                      testParams.map((p, idx) => (
+                        <div className="param-item" key={p.id}>
+                          <span className="param-index">
+                            &#123;&#123;{p.name || idx + 1}&#125;&#125;
+                          </span>
+                          <input
+                            type="text"
+                            className="param-input"
+                            value={p.value}
+                            onChange={(e) => updateParam(p.id, e.target.value)}
+                            placeholder={
+                              p.example
+                                ? `e.g. ${p.example}`
+                                : `Value for {{${p.name || idx + 1}}}`
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="param-remove-btn"
+                            onClick={() => removeParamField(p.id)}
+                            title="Remove field"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
 
@@ -1789,82 +2162,36 @@ phone,param1,param2,param3
                 <p>Simulating real-time parameter interpolation on customer devices.</p>
               </div>
 
-              <div className="phone-device-mockup">
-                {/* Phone Speaker & Notch */}
-                <div className="phone-notch">
-                  <div className="camera-lens" />
-                  <div className="speaker-earpiece" />
-                </div>
-
-                {/* WhatsApp Chat Top Header */}
-                <div className="wa-chat-header">
-                  <div className="wa-user-avatar">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                      <circle cx="12" cy="7" r="4" />
-                    </svg>
-                  </div>
-                  <div className="wa-user-info">
-                    <strong className="wa-user-name">{testForm.to || "+1 (555) 019-2834"}</strong>
-                    <span className="wa-user-status">Official Business Account</span>
-                  </div>
-                  <div className="wa-header-actions">
-                    <span className="wa-icon">📹</span>
-                    <span className="wa-icon">📞</span>
-                    <span className="wa-icon">⋮</span>
-                  </div>
-                </div>
-
-                {/* WhatsApp Chat Canvas */}
-                <div className="wa-chat-canvas">
-                  <div className="wa-date-pill">TODAY</div>
-
-                  {/* WhatsApp Message Bubble */}
-                  <div className="wa-message-bubble">
-                    <div className="wa-template-tag">
-                      <span>Template: {testForm.templateName || "template_preview"}</span>
-                    </div>
-
-                    <div className="wa-message-text">
-                      <p>
-                        Hello{" "}
-                        <span className="wa-param-highlight">
-                          {testParams[0]?.value || "{{1}}"}
-                        </span>
-                        , thank you for your{" "}
-                        <span className="wa-param-highlight">
-                          {testParams[1]?.value || "{{2}}"}
-                        </span>{" "}
-                        scheduled for{" "}
-                        <span className="wa-param-highlight">
-                          {testParams[2]?.value || "{{3}}"}
-                        </span>
-                        !
-                      </p>
-                      {testParams.length > 3 && (
-                        <p className="wa-extra-params">
-                          Additional details:{" "}
-                          {testParams.slice(3).map((p, i) => (
-                            <span key={p.id} className="wa-param-highlight">
-                              {p.value || `{{${i + 4}}}`}
-                              {i < testParams.length - 4 ? ", " : ""}
-                            </span>
-                          ))}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="wa-message-footer">
-                      <span className="wa-timestamp">
-                        {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                      </span>
-                      <span className="wa-checkmarks">✓✓</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="phone-bottom-bar" />
-              </div>
+              <WhatsAppTemplatePreview
+                template={
+                  selectedTestTemplateObj ||
+                  (testForm.templateName
+                    ? {
+                        name: testForm.templateName,
+                        language: testForm.languageCode,
+                        schema: {
+                          parameterFormat: "POSITIONAL",
+                          body: {
+                            text: testParams
+                              .map((_, i) => `{{${i + 1}}}`)
+                              .join(" "),
+                            params: testParams.map((p, i) => ({
+                              key: String(p.name || i + 1),
+                              index: i,
+                              example: p.example || ""
+                            }))
+                          },
+                          buttons: []
+                        }
+                      }
+                    : null)
+                }
+                recipientPhone={testForm.to || "+91 95801 74041"}
+                paramValues={testParams.map((p) => p.value)}
+                previewMode="test"
+                emptyTitle="Select a template to simulate"
+                emptyDescription="Choose an approved Meta template to preview its exact WhatsApp layout and test values."
+              />
             </div>
           </div>
         )}
