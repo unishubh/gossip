@@ -74,6 +74,28 @@ function initDatabase() {
         trigger_message TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
+
+      CREATE TABLE IF NOT EXISTS campaign_recipients (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL,
+        template_name TEXT,
+        language_code TEXT,
+        phone TEXT,
+        params TEXT,
+        status TEXT,
+        message_id TEXT,
+        retry_count INTEGER DEFAULT 0,
+        error_reason TEXT,
+        campaign_created_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (campaign_id) REFERENCES campaigns(id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_campaign_recipients_campaign_id
+        ON campaign_recipients(campaign_id);
+      CREATE INDEX IF NOT EXISTS idx_campaign_recipients_message_id
+        ON campaign_recipients(message_id);
     `);
 
     ensureColumnExists("campaigns", "queued", "INTEGER DEFAULT 0");

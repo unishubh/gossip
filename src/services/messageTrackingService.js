@@ -2,6 +2,7 @@ const {
   incrementCampaignDelivered,
   incrementCampaignFailed
 } = require("./campaignService");
+const { updateRecipientFromWebhook } = require("./campaignRecordService");
 const { all, get, run } = require("./dbService");
 
 const finalStatuses = new Set(["delivered", "read", "failed"]);
@@ -86,6 +87,13 @@ async function updateTrackedMessageStatus({
         await incrementCampaignFailed(trackedMessage.campaign_id);
       }
     }
+
+    updateRecipientFromWebhook({
+      messageId,
+      status,
+      recipientId,
+      rawStatusEvent
+    });
 
     return getTrackedMessageById(messageId);
   } catch (error) {

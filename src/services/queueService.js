@@ -6,6 +6,11 @@ const {
 } = require("./campaignService");
 const { logMessageResult } = require("./logService");
 const { registerTrackedMessage } = require("./messageTrackingService");
+const {
+  markRecipientSent,
+  markRecipientRetry,
+  markRecipientFailed
+} = require("./campaignRecordService");
 const { sendCampaignMessage } = require("./messageService");
 const { sleep } = require("../utils/time");
 
@@ -18,6 +23,7 @@ let processing = false;
 function enqueueCampaignMessages({ campaignId, templateName, languageCode, rows }) {
   for (const row of rows) {
     queue.push({
+      recordId: row.recordId || null,
       campaignId,
       phoneNumber: row.phone,
       templateName,
@@ -63,6 +69,12 @@ async function processQueue() {
         retryCount: item.attempt
       });
 
+      markRecipientSent({
+        recordId: item.recordId,
+        messageId,
+        retryCount: item.attempt
+      });
+
       await incrementCampaignSent(item.campaignId);
       await logMessageResult({
         campaignId: item.campaignId,
@@ -88,6 +100,12 @@ async function processQueue() {
           attempt: nextAttempt
         });
 
+        markRecipientRetry({
+          recordId: item.recordId,
+          retryCount: nextAttempt,
+          errorReason: error.message
+        });
+
         await logMessageResult({
           campaignId: item.campaignId,
           phoneNumber: item.phoneNumber,
@@ -104,6 +122,12 @@ async function processQueue() {
           `[campaign ${item.campaignId}] retry ${nextAttempt}/${RETRY_LIMIT} scheduled for ${item.phoneNumber}`
         );
       } else {
+        markRecipientFailed({
+          recordId: item.recordId,
+          retryCount: item.attempt,
+          errorReason: error.message
+        });
+
         await incrementCampaignFailed(item.campaignId);
         await logMessageResult({
           campaignId: item.campaignId,

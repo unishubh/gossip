@@ -1266,6 +1266,73 @@ pre,
   line-height: 1.35;
 }
 
+.campaigns-view-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.records-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--panel-border);
+}
+
+.records-data-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--panel-border);
+  border-radius: 0.85rem;
+  overflow-x: auto;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.records-table-head,
+.records-table-row {
+  display: grid;
+  grid-template-columns: 150px 115px minmax(140px, 1.2fr) 150px 75px minmax(150px, 1.2fr) 150px;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  min-width: 920px;
+}
+
+.records-table-head {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.records-table-row {
+  font-size: 0.82rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.records-table-row:last-child {
+  border-bottom: none;
+}
+
+.record-params-cell,
+.record-error-cell {
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.record-error-cell {
+  color: #fca5a5;
+  font-size: 0.78rem;
+}
+
+.record-wamid-cell {
+  color: var(--text-secondary);
+}
+
 /* Submit Buttons */
 .submit-broadcast-btn {
   display: flex;

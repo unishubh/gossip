@@ -4,6 +4,10 @@ const app = require("./app");
 const db = require("./config/db");
 const { initDatabase } = require("./services/dbService");
 const { ensureLeadsCsvFile } = require("./services/leadService");
+const {
+  hydrateCampaignsFromSheet,
+  flushCampaignSheetQueue
+} = require("./services/campaignSheetService");
 
 const PORT = process.env.PORT || 3000;
 const requiredEnvVars = [
@@ -26,23 +30,45 @@ if (!process.env.WABA_ID && !process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) {
   );
 }
 
-initDatabase();
-ensureLeadsCsvFile();
+let server;
 
-const server = app.listen(PORT, () => {
-  console.log(`Server running on ${PORT}`);
+async function startServer() {
+  initDatabase();
+  ensureLeadsCsvFile();
+  await hydrateCampaignsFromSheet();
+
+  server = app.listen(PORT, () => {
+    console.log(`Server running on ${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Server startup failed:", err.stack || err);
+  process.exit(1);
 });
 
-function gracefulShutdown(signal) {
-  console.log(`Received ${signal}, closing server and SQLite database...`);
-  server.close(() => {
+async function gracefulShutdown(signal) {
+  console.log(`Received ${signal}, flushing Google Sheet queue and closing SQLite...`);
+  try {
+    await flushCampaignSheetQueue();
+  } catch (err) {
+    console.error("Error flushing campaign Google Sheet queue:", err.message);
+  }
+
+  const closeDbAndExit = () => {
     try {
       db.close();
     } catch (err) {
       console.error("Error closing SQLite database:", err.message);
     }
     process.exit(0);
-  });
+  };
+
+  if (server) {
+    server.close(closeDbAndExit);
+  } else {
+    closeDbAndExit();
+  }
 }
 
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));

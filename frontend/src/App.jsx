@@ -21,10 +21,14 @@ const googleAppsScriptCode = `function doPost(e) {
 function getStatusTone(status) {
   switch (status) {
     case "completed":
+    case "delivered":
+    case "read":
       return "good";
     case "processing":
+    case "sent":
       return "warm";
     case "failed":
+    case "invalid":
       return "bad";
     default:
       return "neutral";
@@ -132,6 +136,13 @@ export default function App() {
     error: "",
     data: null
   });
+  const [monitorRecordsState, setMonitorRecordsState] = useState({
+    loading: false,
+    error: "",
+    data: []
+  });
+  const [recordSearch, setRecordSearch] = useState("");
+  const [recordStatusFilter, setRecordStatusFilter] = useState("all");
   const [isPolling, setIsPolling] = useState(false);
 
   // Campaigns List State
@@ -254,16 +265,32 @@ export default function App() {
       loading: true,
       error: ""
     }));
+    setMonitorRecordsState((current) => ({
+      ...current,
+      loading: true,
+      error: ""
+    }));
 
     try {
-      const result = await requestJson(`/campaign/${id}`);
-      const status = result.data;
+      const [statusResult, recordsResult] = await Promise.all([
+        requestJson(`/campaign/${id}`),
+        requestJson(`/campaign/${id}/records`).catch((err) => ({
+          data: [],
+          error: err.message
+        }))
+      ]);
+      const status = statusResult.data;
 
       setMonitorId(id);
       setMonitorState({
         loading: false,
         error: "",
         data: status
+      });
+      setMonitorRecordsState({
+        loading: false,
+        error: recordsResult.error || "",
+        data: Array.isArray(recordsResult.data) ? recordsResult.data : []
       });
 
       const shouldContinue = keepPolling && status.status === "processing";
@@ -279,6 +306,11 @@ export default function App() {
         loading: false,
         error: error.message,
         data: null
+      });
+      setMonitorRecordsState({
+        loading: false,
+        error: "",
+        data: []
       });
     }
   }
@@ -586,6 +618,17 @@ export default function App() {
       : 100;
 
   const statusData = monitorState.data;
+  const filteredMonitorRecords = monitorRecordsState.data.filter((rec) => {
+    const q = recordSearch.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      (rec.phone || "").toLowerCase().includes(q) ||
+      (rec.messageId || "").toLowerCase().includes(q) ||
+      (rec.errorReason || "").toLowerCase().includes(q);
+    const matchesStatus =
+      recordStatusFilter === "all" ? true : rec.status === recordStatusFilter;
+    return matchesQuery && matchesStatus;
+  });
   const progressPercent = statusData && statusData.total > 0
     ? Math.min(100, Math.round(((statusData.delivered + statusData.failed) / statusData.total) * 100))
     : 0;
@@ -1945,6 +1988,115 @@ phone,param1,param2,param3
                     </strong>
                     <span className="telemetry-caption">Invalid / unreached</span>
                   </div>
+                </div>
+
+                {/* Phone-Number-Wise Delivery Records */}
+                <div className="records-section">
+                  <div className="glass-panel-header">
+                    <div className="panel-title-group">
+                      <h3>Phone-Number-Wise Delivery Records</h3>
+                      <p>Per-recipient status, template parameters, Meta message ID, and failure diagnostics.</p>
+                    </div>
+                    <div className="panel-controls">
+                      <div className="search-bar">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <circle cx="11" cy="11" r="8" />
+                          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                        </svg>
+                        <input
+                          type="text"
+                          value={recordSearch}
+                          onChange={(e) => setRecordSearch(e.target.value)}
+                          placeholder="Search phone, wamid, error..."
+                        />
+                        {recordSearch && (
+                          <button className="clear-btn" onClick={() => setRecordSearch("")} type="button">
+                            ×
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="filter-chips">
+                        {["all", "queued", "sent", "delivered", "read", "failed", "invalid"].map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            className={`filter-chip ${recordStatusFilter === st ? "active" : ""}`}
+                            onClick={() => setRecordStatusFilter(st)}
+                          >
+                            {st.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {monitorRecordsState.error && (
+                    <div className="alert-banner error">
+                      <span>{monitorRecordsState.error}</span>
+                    </div>
+                  )}
+
+                  {filteredMonitorRecords.length > 0 ? (
+                    <div className="records-data-table">
+                      <div className="records-table-head">
+                        <div>Phone Number</div>
+                        <div>Status</div>
+                        <div>Parameters</div>
+                        <div>Meta Message ID</div>
+                        <div>Retries</div>
+                        <div>Error / Details</div>
+                        <div>Updated</div>
+                      </div>
+                      <div className="records-table-body">
+                        {filteredMonitorRecords.map((rec) => (
+                          <div className="records-table-row" key={rec.id}>
+                            <div>
+                              <code className="phone-tag">{rec.phone || "—"}</code>
+                            </div>
+                            <div>
+                              <span className={`status-badge ${getStatusTone(rec.status)}`}>
+                                <span className="status-badge-dot" />
+                                {rec.status}
+                              </span>
+                            </div>
+                            <div className="record-params-cell">
+                              {Array.isArray(rec.params) && rec.params.length > 0
+                                ? rec.params.join(" | ")
+                                : "—"}
+                            </div>
+                            <div className="record-wamid-cell">
+                              {rec.messageId ? (
+                                <span className="mono-id" title={rec.messageId}>
+                                  {rec.messageId.slice(0, 14)}...
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </div>
+                            <div>
+                              <span className="count-pill neutral">{rec.retryCount ?? 0}</span>
+                            </div>
+                            <div className="record-error-cell">
+                              {rec.errorReason || "—"}
+                            </div>
+                            <div className="created-text">
+                              {formatDate(rec.updatedAt || rec.createdAt)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="empty-state">
+                      <h4>No Phone Records Found</h4>
+                      <p>
+                        {monitorRecordsState.data.length === 0
+                          ? "No per-number records stored for this campaign yet."
+                          : "No phone records match your current search or status filter."}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

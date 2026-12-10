@@ -9,6 +9,11 @@ const {
 } = require("../services/campaignService");
 const { logMessageResult } = require("../services/logService");
 const { enqueueCampaignMessages } = require("../services/queueService");
+const {
+  createCampaignRecipientRecords,
+  getCampaignRecords,
+  listAllCampaignRecords
+} = require("../services/campaignRecordService");
 const { parseCampaignCsvFile } = require("../utils/csv.parser");
 
 async function createCampaignFromUpload(req, res) {
@@ -51,6 +56,15 @@ async function createCampaignFromUpload(req, res) {
       total,
       queued: validRows.length,
       status: "processing"
+    });
+
+    createCampaignRecipientRecords({
+      campaignId: campaign.id,
+      templateName,
+      languageCode,
+      campaignCreatedAt: campaign.createdAt,
+      validRows,
+      invalidRows
     });
 
     for (const invalidMessage of invalidRows) {
@@ -136,8 +150,37 @@ async function listCampaignsHandler(req, res) {
   });
 }
 
+async function getCampaignRecordsHandler(req, res) {
+  const campaign = await getCampaignById(req.params.id);
+
+  if (!campaign) {
+    return res.status(404).json({
+      success: false,
+      error: "Campaign not found"
+    });
+  }
+
+  const records = getCampaignRecords(campaign.id);
+
+  return res.status(200).json({
+    success: true,
+    data: records
+  });
+}
+
+async function listAllCampaignRecordsHandler(req, res) {
+  const records = listAllCampaignRecords();
+
+  return res.status(200).json({
+    success: true,
+    data: records
+  });
+}
+
 module.exports = {
   createCampaignFromUpload,
   getCampaignStatus,
-  listCampaignsHandler
+  listCampaignsHandler,
+  getCampaignRecordsHandler,
+  listAllCampaignRecordsHandler
 };
