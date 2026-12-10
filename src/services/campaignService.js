@@ -269,7 +269,7 @@ function recomputeCampaignMetrics(id) {
 
 function deleteCampaignById(id) {
   if (!id || typeof id !== "string") {
-    return { deleted: false, reason: "NOT_FOUND" };
+    return { deleted: false, reason: "NOT_FOUND", deletedRecipients: [] };
   }
 
   const tx = transaction((campaignId) => {
@@ -277,11 +277,23 @@ function deleteCampaignById(id) {
       campaignId
     ]);
     if (!existing) {
-      return { deleted: false, reason: "NOT_FOUND" };
+      return { deleted: false, reason: "NOT_FOUND", deletedRecipients: [] };
     }
     if (existing.status === "processing") {
-      return { deleted: false, reason: "ACTIVE_CAMPAIGN" };
+      return { deleted: false, reason: "ACTIVE_CAMPAIGN", deletedRecipients: [] };
     }
+
+    const deletedRecipients = all(
+      `
+        SELECT
+          id, campaign_id, template_name, language_code, phone, params,
+          status, message_id, retry_count, error_reason,
+          campaign_created_at, created_at, updated_at
+        FROM campaign_recipients
+        WHERE campaign_id = ?
+      `,
+      [campaignId]
+    );
 
     run(
       `
@@ -294,10 +306,57 @@ function deleteCampaignById(id) {
     run("DELETE FROM campaign_recipients WHERE campaign_id = ?", [campaignId]);
     run("DELETE FROM campaigns WHERE id = ?", [campaignId]);
 
-    return { deleted: true };
+    return { deleted: true, deletedRecipients };
   });
 
   return tx(id);
+}
+
+function transitionCampaignStatus(id, fromStatuses, toStatus) {
+  if (!id || typeof id !== "string" || !Array.isArray(fromStatuses) || fromStatuses.length === 0) {
+    return null;
+  }
+
+  const placeholders = fromStatuses.map(() => "?").join(", ");
+  const nowIso = new Date().toISOString();
+  const res = run(
+    `
+      UPDATE campaigns
+      SET status = ?,
+          updated_at = ?
+      WHERE id = ? AND status IN (${placeholders})
+    `,
+    [toStatus, nowIso, id, ...fromStatuses]
+  );
+
+  if (res.changes === 0) {
+    return null;
+  }
+
+  return mapCampaignRow(
+    get(`SELECT ${CAMPAIGN_SELECT_COLUMNS} FROM campaigns WHERE id = ?`, [id])
+  );
+}
+
+function recoverInterruptedCampaigns() {
+  const nowIso = new Date().toISOString();
+  const result = run(
+    `
+      UPDATE campaigns
+      SET status = 'interrupted',
+          updated_at = ?
+      WHERE status = 'processing'
+    `,
+    [nowIso]
+  );
+
+  if (result.changes > 0) {
+    console.log(
+      `[startup recovery] Marked ${result.changes} interrupted campaign(s).`
+    );
+  }
+
+  return result.changes;
 }
 
 async function setCampaignStatus(id, status) {
@@ -396,6 +455,8 @@ module.exports = {
   getCampaignSummary,
   recomputeCampaignMetrics,
   deleteCampaignById,
+  transitionCampaignStatus,
+  recoverInterruptedCampaigns,
   setCampaignStatus,
   incrementCampaignSent,
   incrementCampaignDelivered,

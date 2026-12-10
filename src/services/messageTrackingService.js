@@ -1,13 +1,14 @@
+const { recomputeCampaignMetrics } = require("./campaignService");
 const {
-  incrementCampaignDelivered,
-  incrementCampaignFailed
-} = require("./campaignService");
-const { updateRecipientFromWebhook } = require("./campaignRecordService");
-const { all, get, run } = require("./dbService");
+  STATUS_RANK,
+  isValidStatus,
+  isUsableRecipientPhone,
+  updateRecipientFromWebhookSync
+} = require("./campaignRecordService");
+const { enqueueCampaignSheetUpsert } = require("./campaignSheetService");
+const { all, get, run, transaction } = require("./dbService");
 
-const finalStatuses = new Set(["delivered", "read", "failed"]);
-
-async function registerTrackedMessage({
+function registerTrackedMessageSync({
   messageId,
   campaignId,
   recipientId,
@@ -17,16 +18,34 @@ async function registerTrackedMessage({
     return null;
   }
 
-  try {
-    await run(
-      `
-        INSERT OR REPLACE INTO messages (id, campaign_id, phone, status, retry_count)
-        VALUES (?, ?, ?, 'sent', ?)
-      `,
-      [messageId, campaignId, recipientId, retryCount]
-    );
+  run(
+    `
+      INSERT INTO messages (id, campaign_id, phone, status, retry_count)
+      VALUES (?, ?, ?, 'sent', ?)
+      ON CONFLICT(id) DO UPDATE SET
+        phone = COALESCE(NULLIF(excluded.phone, ''), messages.phone),
+        status = CASE
+          WHEN messages.status IN ('delivered', 'read', 'failed') THEN messages.status
+          ELSE 'sent'
+        END,
+        retry_count = excluded.retry_count
+    `,
+    [messageId, campaignId, recipientId, retryCount]
+  );
 
-    return getTrackedMessageById(messageId);
+  return get(
+    `
+      SELECT id, campaign_id, phone, status, retry_count, created_at
+      FROM messages
+      WHERE id = ?
+    `,
+    [messageId]
+  );
+}
+
+async function registerTrackedMessage(args) {
+  try {
+    return registerTrackedMessageSync(args);
   } catch (error) {
     console.error("Failed to register tracked message:", error.stack || error);
     return null;
@@ -34,8 +53,9 @@ async function registerTrackedMessage({
 }
 
 async function getTrackedMessageById(messageId) {
+  if (!messageId) return null;
   try {
-    return await get(
+    return get(
       `
         SELECT id, campaign_id, phone, status, retry_count, created_at
         FROM messages
@@ -55,45 +75,72 @@ async function updateTrackedMessageStatus({
   recipientId,
   rawStatusEvent
 }) {
-  const trackedMessage = await getTrackedMessageById(messageId);
-
-  if (!trackedMessage) {
+  if (!messageId || !isValidStatus(status)) {
     return null;
   }
 
+  let updatedRecipientRaw = null;
+
   try {
-    await run(
-      `
-        INSERT INTO message_status_events (message_id, status, recipient_id, raw_payload)
-        VALUES (?, ?, ?, ?)
-      `,
-      [messageId, status, recipientId, JSON.stringify(rawStatusEvent || null)]
-    );
+    const tx = transaction(() => {
+      const trackedMessage = get(
+        `
+          SELECT id, campaign_id, phone, status, retry_count, created_at
+          FROM messages
+          WHERE id = ?
+        `,
+        [messageId]
+      );
 
-    await run(
-      `
-        UPDATE messages
-        SET status = ?,
-            phone = COALESCE(?, phone)
-        WHERE id = ?
-      `,
-      [status, recipientId, messageId]
-    );
-
-    if (!finalStatuses.has(trackedMessage.status)) {
-      if (status === "delivered" || status === "read") {
-        await incrementCampaignDelivered(trackedMessage.campaign_id);
-      } else if (status === "failed") {
-        await incrementCampaignFailed(trackedMessage.campaign_id);
+      if (!trackedMessage) {
+        return null;
       }
+
+      run(
+        `
+          INSERT INTO message_status_events (message_id, status, recipient_id, raw_payload)
+          VALUES (?, ?, ?, ?)
+        `,
+        [messageId, status, recipientId, JSON.stringify(rawStatusEvent || null)]
+      );
+
+      const currentRank = STATUS_RANK[trackedMessage.status] ?? 0;
+      const nextRank = STATUS_RANK[status];
+      const nextStatus =
+        nextRank >= currentRank ? status : trackedMessage.status;
+      const safePhone = isUsableRecipientPhone(recipientId)
+        ? recipientId.trim()
+        : null;
+
+      run(
+        `
+          UPDATE messages
+          SET status = ?,
+              phone = COALESCE(?, phone)
+          WHERE id = ?
+        `,
+        [nextStatus, safePhone, messageId]
+      );
+
+      updatedRecipientRaw = updateRecipientFromWebhookSync({
+        messageId,
+        status,
+        recipientId,
+        rawStatusEvent
+      });
+
+      recomputeCampaignMetrics(trackedMessage.campaign_id);
+      return true;
+    });
+
+    const found = tx();
+    if (!found) {
+      return null;
     }
 
-    updateRecipientFromWebhook({
-      messageId,
-      status,
-      recipientId,
-      rawStatusEvent
-    });
+    if (updatedRecipientRaw) {
+      enqueueCampaignSheetUpsert(updatedRecipientRaw);
+    }
 
     return getTrackedMessageById(messageId);
   } catch (error) {
@@ -102,16 +149,9 @@ async function updateTrackedMessageStatus({
   }
 }
 
-module.exports = {
-  registerTrackedMessage,
-  updateTrackedMessageStatus,
-  getTrackedMessageById,
-  getMessageStatusEvents
-};
-
 async function getMessageStatusEvents(messageId) {
   try {
-    return await all(
+    return all(
       `
         SELECT id, message_id, status, recipient_id, raw_payload, created_at
         FROM message_status_events
@@ -125,3 +165,11 @@ async function getMessageStatusEvents(messageId) {
     return [];
   }
 }
+
+module.exports = {
+  registerTrackedMessageSync,
+  registerTrackedMessage,
+  updateTrackedMessageStatus,
+  getTrackedMessageById,
+  getMessageStatusEvents
+};

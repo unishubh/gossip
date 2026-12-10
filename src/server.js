@@ -4,10 +4,13 @@ const app = require("./app");
 const db = require("./config/db");
 const { initDatabase } = require("./services/dbService");
 const { ensureLeadsCsvFile } = require("./services/leadService");
+const { recoverInterruptedCampaigns } = require("./services/campaignService");
 const {
   hydrateCampaignsFromSheet,
   flushCampaignSheetQueue
 } = require("./services/campaignSheetService");
+const { drainQueue } = require("./services/queueService");
+const { startScheduler, stopScheduler } = require("./services/schedulerService");
 
 const PORT = process.env.PORT || 3000;
 const requiredEnvVars = [
@@ -31,15 +34,18 @@ if (!process.env.WABA_ID && !process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) {
 }
 
 let server;
+let isShuttingDown = false;
 
 async function startServer() {
   initDatabase();
   ensureLeadsCsvFile();
   await hydrateCampaignsFromSheet();
+  recoverInterruptedCampaigns();
 
   server = app.listen(PORT, () => {
     console.log(`Server running on ${PORT}`);
   });
+  startScheduler();
 }
 
 startServer().catch((err) => {
@@ -48,27 +54,42 @@ startServer().catch((err) => {
 });
 
 async function gracefulShutdown(signal) {
-  console.log(`Received ${signal}, flushing Google Sheet queue and closing SQLite...`);
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+  console.log(`Received ${signal}, initiating graceful shutdown...`);
+  stopScheduler();
+
+  const stopHttpServer = () =>
+    new Promise((resolve) => {
+      if (!server) {
+        resolve();
+        return;
+      }
+      server.close(() => resolve());
+    });
+
+  await stopHttpServer();
+
+  try {
+    await drainQueue();
+  } catch (err) {
+    console.error("Error draining campaign queue:", err.message);
+  }
+
   try {
     await flushCampaignSheetQueue();
   } catch (err) {
     console.error("Error flushing campaign Google Sheet queue:", err.message);
   }
 
-  const closeDbAndExit = () => {
-    try {
-      db.close();
-    } catch (err) {
-      console.error("Error closing SQLite database:", err.message);
-    }
-    process.exit(0);
-  };
-
-  if (server) {
-    server.close(closeDbAndExit);
-  } else {
-    closeDbAndExit();
+  try {
+    db.close();
+  } catch (err) {
+    console.error("Error closing SQLite database:", err.message);
   }
+  process.exit(0);
 }
 
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));

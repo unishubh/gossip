@@ -170,7 +170,11 @@ test("campaignService input validation, recomputeCampaignMetrics, summary, and c
 
   assert.equal(recomputeCampaignMetrics("nonexistent"), null);
   assert.equal(recomputeCampaignMetrics(undefined), null);
-  assert.deepEqual(deleteCampaignById("nonexistent"), { deleted: false, reason: "NOT_FOUND" });
+  assert.deepEqual(deleteCampaignById("nonexistent"), {
+    deleted: false,
+    reason: "NOT_FOUND",
+    deletedRecipients: []
+  });
 
   run("INSERT INTO audiences (id, name, total_contacts) VALUES (?, ?, ?)", [
     "aud-1",
@@ -199,7 +203,8 @@ test("campaignService input validation, recomputeCampaignMetrics, summary, and c
   // Active processing campaign cannot be deleted
   assert.deepEqual(deleteCampaignById(camp.id), {
     deleted: false,
-    reason: "ACTIVE_CAMPAIGN"
+    reason: "ACTIVE_CAMPAIGN",
+    deletedRecipients: []
   });
 
   // Create sibling campaign to verify delete doesn't touch sibling rows
