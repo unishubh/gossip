@@ -590,6 +590,9 @@ export default function NewCampaignView({
                     }
                     placeholder="https://cdn.example.com/campaign-asset"
                   />
+                  <span className="field-helper">
+                    Must be a public HTTPS URL (no login wall · Images &lt;=5MB, Video &lt;=16MB, Docs &lt;=100MB).
+                  </span>
                 </div>
 
                 {schema.header.format === "DOCUMENT" && (
@@ -986,7 +989,7 @@ export default function NewCampaignView({
                 onChange={(e) => updateDraft({ scheduledAt: e.target.value })}
               />
               <span className="field-helper">
-                Dispatched automatically by the background scheduler within 30s of the chosen time.
+                Local timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone || "Local"}) · Dispatched automatically within 30s.
               </span>
             </div>
           ) : null}
@@ -1017,13 +1020,26 @@ export default function NewCampaignView({
               </strong>
             </div>
             <div className="preflight-item">
-              <span>Timing</span>
+              <span>Timing &amp; Est. Duration</span>
               <strong>
                 {draft.scheduleEnabled
                   ? draft.scheduledAt
                     ? formatDate(draft.scheduledAt)
                     : "Select date & time"
                   : "Immediate"}
+                {(() => {
+                  const count =
+                    draft.sourceMode === "csv"
+                      ? csvPreview?.validCount || 0
+                      : selectedAudienceDetail?.totalContacts || 0;
+                  if (count <= 0) return "";
+                  const secs = Math.ceil(
+                    (count * (settings?.messageDelayMs ?? 2000)) / 1000
+                  );
+                  return secs < 60
+                    ? ` (~${secs}s)`
+                    : ` (~${Math.ceil(secs / 60)}m)`;
+                })()}
               </strong>
             </div>
           </div>

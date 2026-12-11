@@ -67,6 +67,10 @@ export default function SendTestView({
       setSelectedLang(draft.languageCode || "en_US");
       setHeaderConfig(draft.headerConfig || null);
       setButtonConfig(draft.buttonConfig || null);
+      const firstRowParams = draft.csvPreview?.firstRow?.params;
+      if (Array.isArray(firstRowParams) && firstRowParams.length > 0) {
+        setParamValues(firstRowParams.map((val) => String(val ?? "")));
+      }
     } else if (!selectedName && templates.length > 0) {
       syncedOnEnterRef.current = true;
       setSelectedName(templates[0].name);
@@ -539,6 +543,9 @@ export default function SendTestView({
                               }
                               placeholder="https://cdn.example.com/asset"
                             />
+                            <span className="field-helper">
+                              Must be a public HTTPS URL (no login wall · Images &lt;=5MB, Video &lt;=16MB, Docs &lt;=100MB).
+                            </span>
                           </div>
 
                           {schema.header.format === "DOCUMENT" && (

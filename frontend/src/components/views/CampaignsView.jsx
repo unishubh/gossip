@@ -429,7 +429,7 @@ export default function CampaignsView({
             ? `This permanently deletes "${deleteTarget.templateName}" (${truncateId(
                 deleteTarget.id,
                 8
-              )}) from local history and syncs deletion tombstones to Google Sheets.`
+              )}, ${deleteTarget.total || 0} recipient records) from local history and syncs deletion tombstones to Google Sheets.`
             : ""
         }
         confirmLabel="Delete Campaign"
