@@ -61,9 +61,12 @@ export default function App() {
     headerConfig: null,
     buttonConfig: null,
     sourceMode: "csv",
+    file: null,
+    csvPreview: null,
     audienceId: "",
     saveAudienceName: "",
     scheduledAt: "",
+    scheduleEnabled: false,
     returnToCreateFromTest: false
   });
 

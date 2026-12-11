@@ -156,6 +156,7 @@ export default function WhatsAppTemplatePreview({
   buttonConfig = null,
   previewMode = "example",
   hasCsvRow = false,
+  liveRowLabel = "Your CSV Row 1",
   onPreviewModeChange,
   emptyTitle = "Select a template to preview",
   emptyDescription = "Choose an approved Meta template to inspect its WhatsApp layout and required parameters."
@@ -191,7 +192,7 @@ export default function WhatsAppTemplatePreview({
               className={`wa-mode-pill ${previewMode === "csv" ? "active" : ""}`}
               onClick={() => onPreviewModeChange("csv")}
             >
-              Your CSV Row 1
+              {liveRowLabel}
             </button>
             <button
               type="button"
