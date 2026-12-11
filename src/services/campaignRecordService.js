@@ -368,40 +368,44 @@ function cancelRemainingQueuedRecipients(campaignId, excludeRecordIds = []) {
   return updatedRaw.map(mapRecipientRow);
 }
 
+function requeueFailedRecipientsSync(campaignId) {
+  const failedRows = all(
+    "SELECT id FROM campaign_recipients WHERE campaign_id = ? AND status = 'failed'",
+    [campaignId]
+  );
+  if (failedRows.length === 0) return [];
+
+  const nowIso = new Date().toISOString();
+  const targetIds = failedRows.map((r) => r.id);
+  const idPlaceholders = targetIds.map(() => "?").join(", ");
+
+  run(
+    `
+      UPDATE campaign_recipients
+      SET status = 'queued',
+          message_id = NULL,
+          error_reason = NULL,
+          updated_at = ?
+      WHERE id IN (${idPlaceholders}) AND status = 'failed'
+    `,
+    [nowIso, ...targetIds]
+  );
+
+  return all(
+    `
+      SELECT ${RECIPIENT_SELECT_COLUMNS}
+      FROM campaign_recipients
+      WHERE id IN (${idPlaceholders}) AND status = 'queued'
+      ORDER BY datetime(created_at) ASC, id ASC
+    `,
+    targetIds
+  );
+}
+
 function requeueFailedRecipients(campaignId) {
-  const updatedRaw = transaction(() => {
-    const failedRows = all(
-      "SELECT id FROM campaign_recipients WHERE campaign_id = ? AND status = 'failed'",
-      [campaignId]
-    );
-    if (failedRows.length === 0) return [];
-
-    const nowIso = new Date().toISOString();
-    const targetIds = failedRows.map((r) => r.id);
-    const idPlaceholders = targetIds.map(() => "?").join(", ");
-
-    run(
-      `
-        UPDATE campaign_recipients
-        SET status = 'queued',
-            message_id = NULL,
-            error_reason = NULL,
-            updated_at = ?
-        WHERE id IN (${idPlaceholders}) AND status = 'failed'
-      `,
-      [nowIso, ...targetIds]
-    );
-
-    return all(
-      `
-        SELECT ${RECIPIENT_SELECT_COLUMNS}
-        FROM campaign_recipients
-        WHERE id IN (${idPlaceholders}) AND status = 'queued'
-        ORDER BY datetime(created_at) ASC, id ASC
-      `,
-      targetIds
-    );
-  })();
+  const updatedRaw = transaction(() =>
+    requeueFailedRecipientsSync(campaignId)
+  )();
 
   if (updatedRaw.length > 0) {
     enqueueCampaignSheetUpsert(updatedRaw);
@@ -457,6 +461,7 @@ module.exports = {
   getQueuedRecipientsForCampaign,
   cancelRemainingQueuedRecipientsSync,
   cancelRemainingQueuedRecipients,
+  requeueFailedRecipientsSync,
   requeueFailedRecipients,
   getCampaignRecords,
   listAllCampaignRecords

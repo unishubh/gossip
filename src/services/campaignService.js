@@ -129,18 +129,19 @@ async function createCampaign(options) {
   return getCampaignById(id);
 }
 
-async function getCampaignById(id) {
+function getCampaignByIdSync(id) {
   if (!id || typeof id !== "string") {
     return null;
   }
+  const row = get(`SELECT ${CAMPAIGN_SELECT_COLUMNS} FROM campaigns WHERE id = ?`, [
+    id
+  ]);
+  return mapCampaignRow(row);
+}
 
+async function getCampaignById(id) {
   try {
-    const row = await get(
-      `SELECT ${CAMPAIGN_SELECT_COLUMNS} FROM campaigns WHERE id = ?`,
-      [id]
-    );
-
-    return mapCampaignRow(row);
+    return getCampaignByIdSync(id);
   } catch (error) {
     console.error("Failed to load campaign:", error.stack || error);
     return null;
@@ -338,6 +339,53 @@ function transitionCampaignStatus(id, fromStatuses, toStatus) {
   );
 }
 
+function getRawCampaignRecipients(campaignId) {
+  if (!campaignId || typeof campaignId !== "string") {
+    return [];
+  }
+  return all(
+    `
+      SELECT
+        id, campaign_id, template_name, language_code, phone, params,
+        status, message_id, retry_count, error_reason,
+        campaign_created_at, created_at, updated_at
+      FROM campaign_recipients
+      WHERE campaign_id = ?
+    `,
+    [campaignId]
+  );
+}
+
+function updateCampaignConfigs(id, { headerConfig, buttonConfig } = {}) {
+  if (!id || typeof id !== "string") return null;
+
+  const updates = [];
+  const params = [];
+
+  if (headerConfig !== undefined) {
+    updates.push("header_config = ?");
+    params.push(headerConfig ? JSON.stringify(headerConfig) : null);
+  }
+  if (buttonConfig !== undefined) {
+    updates.push("button_config = ?");
+    params.push(buttonConfig ? JSON.stringify(buttonConfig) : null);
+  }
+  if (updates.length === 0) {
+    return mapCampaignRow(
+      get(`SELECT ${CAMPAIGN_SELECT_COLUMNS} FROM campaigns WHERE id = ?`, [id])
+    );
+  }
+
+  updates.push("updated_at = ?");
+  params.push(new Date().toISOString(), id);
+
+  run(`UPDATE campaigns SET ${updates.join(", ")} WHERE id = ?`, params);
+
+  return mapCampaignRow(
+    get(`SELECT ${CAMPAIGN_SELECT_COLUMNS} FROM campaigns WHERE id = ?`, [id])
+  );
+}
+
 function recoverInterruptedCampaigns() {
   const nowIso = new Date().toISOString();
   const result = run(
@@ -450,11 +498,14 @@ async function incrementCampaignDelivered(id) {
 
 module.exports = {
   createCampaign,
+  getCampaignByIdSync,
   getCampaignById,
   listCampaigns,
   getCampaignSummary,
   recomputeCampaignMetrics,
   deleteCampaignById,
+  getRawCampaignRecipients,
+  updateCampaignConfigs,
   transitionCampaignStatus,
   recoverInterruptedCampaigns,
   setCampaignStatus,

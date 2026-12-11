@@ -26,9 +26,16 @@ function resolveParamMapping(firstRow, hasHeaderRow, options = {}) {
   const parameterFormat = String(options.parameterFormat || "POSITIONAL").toUpperCase();
   const paramNames = Array.isArray(options.paramNames) ? options.paramNames : [];
   const expectedParamCount =
-    typeof options.expectedParamCount === "number"
+    Number.isInteger(options.expectedParamCount) && options.expectedParamCount >= 0
       ? options.expectedParamCount
       : paramNames.length;
+
+  if (options.hasExpectedSchema && expectedParamCount === 0) {
+    return {
+      paramColumnIndexes: [],
+      missingColumns: []
+    };
+  }
 
   if (!hasHeaderRow) {
     const indexes = firstRow.slice(1).map((_, index) => index + 1);
@@ -58,13 +65,6 @@ function resolveParamMapping(firstRow, hasHeaderRow, options = {}) {
       headerIndexMap.set(key, index);
     }
   });
-
-  if (expectedParamCount === 0 && options.hasExpectedSchema) {
-    return {
-      paramColumnIndexes: [],
-      missingColumns: []
-    };
-  }
 
   if (parameterFormat === "NAMED" && paramNames.length > 0) {
     const paramColumnIndexes = [];
@@ -99,6 +99,13 @@ function resolveParamMapping(firstRow, hasHeaderRow, options = {}) {
     }
 
     return { paramColumnIndexes, missingColumns };
+  }
+
+  if (options.includeAllColumns) {
+    return {
+      paramColumnIndexes: firstRow.slice(1).map((_, index) => index + 1),
+      missingColumns: []
+    };
   }
 
   return {
@@ -151,7 +158,7 @@ function parseCampaignCsvFile(content, options = {}) {
   rows.forEach((row, index) => {
     const rowNumber = hasHeaderRow ? index + 2 : index + 1;
     const rawPhone = row[0];
-    const phone = normalizePhoneNumber(rawPhone);
+    const phone = normalizePhoneNumber(rawPhone, options.defaultCountryCode);
     const params = paramColumnIndexes.map((columnIndex) => {
       const value = row[columnIndex];
       return value === undefined || value === null ? "" : String(value);
