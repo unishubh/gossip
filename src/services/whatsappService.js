@@ -12,59 +12,65 @@ class WhatsAppApiError extends Error {
   }
 }
 
-function getWhatsAppConfig() {
+function getRequiredConfig(keySpecs, errorMessage) {
   const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const phoneNumberId =
-    process.env.PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const resolved = { accessToken };
+  const missing = [!accessToken ? "WHATSAPP_ACCESS_TOKEN" : null];
 
-  if (!accessToken || !phoneNumberId) {
-    throw new WhatsAppApiError("WhatsApp API credentials are not configured", {
+  for (const spec of keySpecs) {
+    const value = spec.envKeys.map((k) => process.env[k]).find(Boolean);
+    resolved[spec.prop] = value;
+    if (!value) {
+      missing.push(spec.label);
+    }
+  }
+
+  const filteredMissing = missing.filter(Boolean);
+  if (filteredMissing.length > 0) {
+    throw new WhatsAppApiError(errorMessage, {
       statusCode: 500,
-      details: {
-        missing: [
-          !accessToken ? "WHATSAPP_ACCESS_TOKEN" : null,
-          !phoneNumberId ? "PHONE_NUMBER_ID" : null
-        ].filter(Boolean)
-      }
+      details: { missing: filteredMissing }
     });
   }
 
-  return {
-    accessToken,
-    phoneNumberId
-  };
+  return resolved;
+}
+
+function getWhatsAppConfig() {
+  return getRequiredConfig(
+    [
+      {
+        prop: "phoneNumberId",
+        envKeys: ["PHONE_NUMBER_ID", "WHATSAPP_PHONE_NUMBER_ID"],
+        label: "PHONE_NUMBER_ID"
+      }
+    ],
+    "WhatsApp API credentials are not configured"
+  );
 }
 
 function getWabaConfig() {
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const wabaId =
-    process.env.WABA_ID || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID;
-
-  if (!accessToken || !wabaId) {
-    throw new WhatsAppApiError(
-      "WhatsApp Business Account credentials are not configured",
+  return getRequiredConfig(
+    [
       {
-        statusCode: 500,
-        details: {
-          missing: [
-            !accessToken ? "WHATSAPP_ACCESS_TOKEN" : null,
-            !wabaId ? "WABA_ID" : null
-          ].filter(Boolean)
-        }
+        prop: "wabaId",
+        envKeys: ["WABA_ID", "WHATSAPP_BUSINESS_ACCOUNT_ID"],
+        label: "WABA_ID"
       }
-    );
-  }
-
-  return {
-    accessToken,
-    wabaId
-  };
+    ],
+    "WhatsApp Business Account credentials are not configured"
+  );
 }
 
 function buildTemplatePayload(payload) {
   const { to, templateName, languageCode, components } = payload;
 
-  if (!templateName || !languageCode) {
+  if (
+    typeof templateName !== "string" ||
+    !templateName.trim() ||
+    typeof languageCode !== "string" ||
+    !languageCode.trim()
+  ) {
     throw new WhatsAppApiError(
       "templateName and languageCode are required for template messages",
       {
@@ -135,7 +141,10 @@ function buildRequestBody(payload) {
     });
   }
 
-  const normalizedTo = normalizePhoneNumber(payload.to);
+  const normalizedTo = normalizePhoneNumber(
+    payload.to,
+    payload.defaultCountryCode
+  );
 
   if (!normalizedTo) {
     throw new WhatsAppApiError("Invalid recipient phone number", {
@@ -180,7 +189,10 @@ async function requestMetaGraphApi(url, fetchOptions) {
   let response;
 
   try {
-    response = await fetch(url, fetchOptions);
+    response = await fetch(url, {
+      signal: AbortSignal.timeout(15000),
+      ...fetchOptions
+    });
   } catch (error) {
     console.error("WhatsApp API transport error:", error.stack || error);
     throw new WhatsAppApiError("Failed to reach WhatsApp API", {
@@ -265,6 +277,105 @@ function extractPlaceholders(text) {
   return keys;
 }
 
+function buildTextComponentParams(
+  text,
+  parameterFormat,
+  namedExampleList,
+  positionalExampleList
+) {
+  const rawKeys = extractPlaceholders(text);
+  const orderedKeys =
+    parameterFormat === "POSITIONAL"
+      ? [...rawKeys].sort((a, b) => Number(a) - Number(b))
+      : rawKeys;
+
+  const namedExamples = new Map(
+    (Array.isArray(namedExampleList) ? namedExampleList : []).map((item) => [
+      item.param_name,
+      item.example || ""
+    ])
+  );
+  const positionalExamples = Array.isArray(positionalExampleList)
+    ? positionalExampleList
+    : [];
+
+  return orderedKeys.map((key, idx) => ({
+    key,
+    index: idx,
+    example:
+      parameterFormat === "NAMED"
+        ? namedExamples.get(key) || ""
+        : positionalExamples[idx] || ""
+  }));
+}
+
+function parseHeaderComponent(comp, parameterFormat, unsupportedFeatures) {
+  const format = String(comp.format || "TEXT").toUpperCase();
+  if (format === "TEXT") {
+    return {
+      format,
+      text: comp.text || "",
+      params: buildTextComponentParams(
+        comp.text,
+        parameterFormat,
+        comp.example?.header_text_named_params,
+        comp.example?.header_text
+      )
+    };
+  }
+
+  if (format === "LOCATION") {
+    unsupportedFeatures.push("LOCATION media header");
+  }
+
+  return {
+    format,
+    text: "",
+    params: [],
+    exampleHandle: comp.example?.header_handle?.[0] || null
+  };
+}
+
+function parseBodyComponent(comp, parameterFormat) {
+  return {
+    text: comp.text || "",
+    params: buildTextComponentParams(
+      comp.text,
+      parameterFormat,
+      comp.example?.body_text_named_params,
+      comp.example?.body_text?.[0]
+    )
+  };
+}
+
+function parseButtonsComponent(comp, unsupportedFeatures) {
+  if (!Array.isArray(comp.buttons)) return [];
+  const parsed = [];
+
+  comp.buttons.forEach((btn, idx) => {
+    if (!btn) return;
+    const btnType = String(btn.type || "").toUpperCase();
+    const hasDynamicParam =
+      btnType === "URL" && /\{\{\s*[^}]+\s*\}\}/.test(btn.url || "");
+
+    if (btnType === "COPY_CODE" || btnType === "FLOW") {
+      unsupportedFeatures.push(`${btnType} button`);
+    }
+
+    parsed.push({
+      index: idx,
+      type: btnType,
+      text: btn.text || "",
+      url: btn.url || "",
+      phoneNumber: btn.phone_number || "",
+      hasDynamicParam,
+      example: Array.isArray(btn.example) ? btn.example[0] || "" : ""
+    });
+  });
+
+  return parsed;
+}
+
 function parseTemplateSchema(tpl) {
   const components = Array.isArray(tpl?.components) ? tpl.components : [];
   const parameterFormat = String(tpl?.parameter_format || "POSITIONAL").toUpperCase();
@@ -273,110 +384,20 @@ function parseTemplateSchema(tpl) {
   let header = null;
   let body = { text: "", params: [] };
   let footer = null;
-  const buttons = [];
+  let buttons = [];
 
   for (const comp of components) {
     if (!comp || !comp.type) continue;
     const type = String(comp.type).toUpperCase();
 
     if (type === "HEADER") {
-      const format = String(comp.format || "TEXT").toUpperCase();
-      if (format === "TEXT") {
-        const keys = extractPlaceholders(comp.text);
-        const namedExamples = new Map(
-          (comp.example?.header_text_named_params || []).map((item) => [
-            item.param_name,
-            item.example || ""
-          ])
-        );
-        const positionalExamples = Array.isArray(comp.example?.header_text)
-          ? comp.example.header_text
-          : [];
-
-        const params = keys.map((key, idx) => ({
-          key,
-          index: idx,
-          example:
-            parameterFormat === "NAMED"
-              ? namedExamples.get(key) || ""
-              : positionalExamples[idx] || ""
-        }));
-
-        if (params.length > 0) {
-          unsupportedFeatures.push("Parameterized text header");
-        }
-
-        header = {
-          format,
-          text: comp.text || "",
-          params
-        };
-      } else {
-        unsupportedFeatures.push(`${format} media header`);
-        header = {
-          format,
-          text: "",
-          params: [],
-          exampleHandle: comp.example?.header_handle?.[0] || null
-        };
-      }
+      header = parseHeaderComponent(comp, parameterFormat, unsupportedFeatures);
     } else if (type === "BODY") {
-      const rawKeys = extractPlaceholders(comp.text);
-      const orderedKeys =
-        parameterFormat === "POSITIONAL"
-          ? [...rawKeys].sort((a, b) => Number(a) - Number(b))
-          : rawKeys;
-
-      const namedExamples = new Map(
-        (comp.example?.body_text_named_params || []).map((item) => [
-          item.param_name,
-          item.example || ""
-        ])
-      );
-      const positionalExamples = Array.isArray(comp.example?.body_text?.[0])
-        ? comp.example.body_text[0]
-        : [];
-
-      const params = orderedKeys.map((key, idx) => ({
-        key,
-        index: idx,
-        example:
-          parameterFormat === "NAMED"
-            ? namedExamples.get(key) || ""
-            : positionalExamples[idx] || ""
-      }));
-
-      body = {
-        text: comp.text || "",
-        params
-      };
+      body = parseBodyComponent(comp, parameterFormat);
     } else if (type === "FOOTER") {
-      footer = {
-        text: comp.text || ""
-      };
-    } else if (type === "BUTTONS" && Array.isArray(comp.buttons)) {
-      comp.buttons.forEach((btn, idx) => {
-        if (!btn) return;
-        const btnType = String(btn.type || "").toUpperCase();
-        const hasDynamicParam =
-          btnType === "URL" && /\{\{\s*[^}]+\s*\}\}/.test(btn.url || "");
-
-        if (hasDynamicParam) {
-          unsupportedFeatures.push("Dynamic URL button");
-        } else if (btnType === "COPY_CODE" || btnType === "FLOW") {
-          unsupportedFeatures.push(`${btnType} button`);
-        }
-
-        buttons.push({
-          index: idx,
-          type: btnType,
-          text: btn.text || "",
-          url: btn.url || "",
-          phoneNumber: btn.phone_number || "",
-          hasDynamicParam,
-          example: Array.isArray(btn.example) ? btn.example[0] || "" : ""
-        });
-      });
+      footer = { text: comp.text || "" };
+    } else if (type === "BUTTONS") {
+      buttons = parseButtonsComponent(comp, unsupportedFeatures);
     } else if (type === "CAROUSEL" || type === "LIMITED_TIME_OFFER") {
       unsupportedFeatures.push(type);
     }
@@ -390,6 +411,18 @@ function parseTemplateSchema(tpl) {
     buttons,
     unsupportedFeatures: Array.from(new Set(unsupportedFeatures))
   };
+}
+
+function resolveNextGraphPageUrl(nextUrl) {
+  if (!nextUrl || typeof nextUrl !== "string") return null;
+  try {
+    const parsed = new URL(nextUrl);
+    return parsed.origin === "https://graph.facebook.com"
+      ? parsed.toString()
+      : null;
+  } catch (e) {
+    return null;
+  }
 }
 
 /**
@@ -437,7 +470,7 @@ async function fetchApprovedTemplates() {
       }
     }
 
-    nextUrl = data?.paging?.next || null;
+    nextUrl = resolveNextGraphPageUrl(data?.paging?.next);
   }
 
   return templates;

@@ -1,8 +1,7 @@
-const db = require("../config/db");
-const { all } = require("./dbService");
+const { get, run, transaction } = require("./dbService");
+const { recomputeCampaignMetrics } = require("./campaignService");
 
-const CAMPAIGN_SHEET_WEBHOOK_URL =
-  process.env.CAMPAIGN_SHEET_WEBHOOK_URL ||
+const DEFAULT_CAMPAIGN_SHEET_URL =
   "https://script.google.com/macros/s/AKfycbzJCFgkDkQH2GZGIIA7eoLU3tR2g6NinIh_Ot741vHbhHerq2vJrK5cG29Ycl2At5ZM/exec";
 
 const pendingUpserts = new Map();
@@ -10,7 +9,10 @@ let flushTimer = null;
 let flushInFlight = null;
 
 function getCampaignSheetWebhookUrl() {
-  return CAMPAIGN_SHEET_WEBHOOK_URL.trim();
+  if (process.env.CAMPAIGN_SHEET_WEBHOOK_URL !== undefined) {
+    return String(process.env.CAMPAIGN_SHEET_WEBHOOK_URL || "").trim();
+  }
+  return DEFAULT_CAMPAIGN_SHEET_URL;
 }
 
 function formatRecordForSheet(row) {
@@ -55,7 +57,8 @@ async function postRowsToCampaignSheet(rows) {
         action: "upsert_batch",
         rows: batch
       }),
-      redirect: "follow"
+      redirect: "follow",
+      signal: AbortSignal.timeout(15000)
     });
 
     const text = await response.text();
@@ -69,7 +72,7 @@ async function postRowsToCampaignSheet(rows) {
   return { success: true, count: normalizedRows.length };
 }
 
-async function flushCampaignSheetQueue() {
+async function flushCampaignSheetQueue({ rethrowOnError = false } = {}) {
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
@@ -89,6 +92,7 @@ async function flushCampaignSheetQueue() {
   const batch = Array.from(pendingUpserts.values());
   pendingUpserts.clear();
 
+  let flushError = null;
   flushInFlight = (async () => {
     try {
       await postRowsToCampaignSheet(batch);
@@ -96,6 +100,13 @@ async function flushCampaignSheetQueue() {
         `[campaign sheet] Synced ${batch.length} phone record(s) to Google Sheet`
       );
     } catch (error) {
+      // Restore failed items unless newer entries already replaced them
+      for (const item of batch) {
+        if (!pendingUpserts.has(item.recordId)) {
+          pendingUpserts.set(item.recordId, item);
+        }
+      }
+      flushError = error;
       console.error("[campaign sheet] Sync error:", error.message || error);
     } finally {
       flushInFlight = null;
@@ -104,8 +115,12 @@ async function flushCampaignSheetQueue() {
 
   await flushInFlight;
 
-  if (pendingUpserts.size > 0) {
-    await flushCampaignSheetQueue();
+  if (flushError && rethrowOnError) {
+    throw flushError;
+  }
+
+  if (!flushError && pendingUpserts.size > 0) {
+    await flushCampaignSheetQueue({ rethrowOnError });
   }
 }
 
@@ -132,7 +147,46 @@ function enqueueCampaignSheetUpsert(records) {
         console.error("[campaign sheet] Flush failed:", err.message || err);
       });
     }, 350);
+    if (typeof flushTimer.unref === "function") {
+      flushTimer.unref();
+    }
   }
+}
+
+async function tombstoneRowsInSheet(deletedRows) {
+  if (!Array.isArray(deletedRows) || deletedRows.length === 0) {
+    return;
+  }
+
+  // Purge any older pending upserts for the same recordIds before writing tombstones
+  for (const row of deletedRows) {
+    const id = row.id || row.recordId;
+    if (id) pendingUpserts.delete(id);
+  }
+
+  if (!getCampaignSheetWebhookUrl()) {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const tombstones = deletedRows.map((row) => ({
+    ...row,
+    status: "deleted",
+    updated_at: nowIso
+  }));
+
+  enqueueCampaignSheetUpsert(tombstones);
+  await flushCampaignSheetQueue({ rethrowOnError: true });
+}
+
+function toIsoTimestamp(value, fallback) {
+  const raw = String(value || "").trim();
+  if (!raw) return fallback;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return raw;
 }
 
 function normalizeIncomingSheetRow(raw) {
@@ -171,21 +225,19 @@ function normalizeIncomingSheetRow(raw) {
     messageId: String(lookup.messageid || "").trim() || null,
     retryCount: Number(lookup.retrycount ?? lookup.retries ?? 0) || 0,
     errorReason: String(lookup.errorreason || lookup.error || "").trim() || null,
-    campaignCreatedAt:
-      String(lookup.campaigncreatedat || lookup.createdat || "").trim() ||
-      nowIso,
-    createdAt: String(lookup.createdat || "").trim() || nowIso,
-    updatedAt:
-      String(lookup.updatedat || lookup.createdat || "").trim() || nowIso
+    campaignCreatedAt: toIsoTimestamp(
+      lookup.campaigncreatedat || lookup.createdat,
+      nowIso
+    ),
+    createdAt: toIsoTimestamp(lookup.createdat, nowIso),
+    updatedAt: toIsoTimestamp(lookup.updatedat || lookup.createdat, nowIso)
   };
 }
 
-function hydrateRowsIntoSqlite(rawRows) {
-  const normalized = rawRows.map(normalizeIncomingSheetRow).filter(Boolean);
-
-  if (normalized.length === 0) {
-    return { campaignsRestored: 0, recordsRestored: 0 };
-  }
+function groupHydratedRows(rawRows) {
+  const normalized = rawRows
+    .map(normalizeIncomingSheetRow)
+    .filter((row) => row && row.status !== "deleted");
 
   const campaignsMap = new Map();
 
@@ -194,6 +246,7 @@ function hydrateRowsIntoSqlite(rawRows) {
       campaignsMap.set(row.campaignId, {
         id: row.campaignId,
         templateName: row.templateName,
+        languageCode: row.languageCode,
         createdAt: row.campaignCreatedAt || row.createdAt,
         rows: []
       });
@@ -205,105 +258,148 @@ function hydrateRowsIntoSqlite(rawRows) {
     group.rows.push(row);
   }
 
-  const insertCampaign = db.prepare(`
-    INSERT INTO campaigns (id, template_name, status, total, queued, sent, delivered, failed, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      template_name = excluded.template_name,
-      status = excluded.status,
-      total = excluded.total,
-      queued = excluded.queued,
-      sent = excluded.sent,
-      delivered = excluded.delivered,
-      failed = excluded.failed,
-      created_at = excluded.created_at
-  `);
+  return { campaignsMap, recordCount: normalized.length };
+}
 
-  const insertRecipient = db.prepare(`
-    INSERT INTO campaign_recipients (
-      id, campaign_id, template_name, language_code, phone, params,
-      status, message_id, retry_count, error_reason,
-      campaign_created_at, created_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      template_name = excluded.template_name,
-      language_code = excluded.language_code,
-      phone = excluded.phone,
-      params = excluded.params,
-      status = excluded.status,
-      message_id = excluded.message_id,
-      retry_count = excluded.retry_count,
-      error_reason = excluded.error_reason,
-      campaign_created_at = excluded.campaign_created_at,
-      updated_at = excluded.updated_at
-  `);
+function deriveHydratedCampaignStatus(rows, existingCampaign) {
+  const total = rows.length;
+  const delivered = rows.filter(
+    (r) => r.status === "delivered" || r.status === "read"
+  ).length;
+  const failed = rows.filter(
+    (r) => r.status === "failed" || r.status === "invalid"
+  ).length;
+  const remainingQueued = rows.filter((r) => r.status === "queued").length;
+  const cancelledCount = rows.filter((r) => r.status === "cancelled").length;
 
-  const insertMessage = db.prepare(`
-    INSERT OR REPLACE INTO messages (id, campaign_id, phone, status, retry_count, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
+  if (existingCampaign?.status === "scheduled" && remainingQueued > 0) {
+    return "scheduled";
+  }
+  if (existingCampaign?.status === "paused") {
+    return "paused";
+  }
+  if (cancelledCount > 0 && remainingQueued === 0) {
+    return "cancelled";
+  }
+  if (total > 0 && remainingQueued === 0 && delivered + failed >= total) {
+    return "completed";
+  }
+  if (remainingQueued > 0) {
+    return "interrupted";
+  }
+  return "processing";
+}
 
-  const runTransaction = db.transaction(() => {
-    for (const group of campaignsMap.values()) {
-      const total = group.rows.length;
-      const queued = group.rows.filter((r) => r.status !== "invalid").length;
-      const sent = group.rows.filter(
-        (r) =>
-          Boolean(r.messageId) ||
-          r.status === "sent" ||
-          r.status === "delivered" ||
-          r.status === "read"
-      ).length;
-      const delivered = group.rows.filter(
-        (r) => r.status === "delivered" || r.status === "read"
-      ).length;
-      const failed = group.rows.filter(
-        (r) => r.status === "failed" || r.status === "invalid"
-      ).length;
-      const campaignStatus =
-        total > 0 && delivered + failed >= total ? "completed" : "processing";
+function persistHydratedCampaignGroup(group) {
+  const existingCampaign = get(
+    "SELECT id, status FROM campaigns WHERE id = ?",
+    [group.id]
+  );
+  const initialStatus = deriveHydratedCampaignStatus(group.rows, existingCampaign);
+  const nowIso = new Date().toISOString();
 
-      insertCampaign.run(
-        group.id,
-        group.templateName || "unknown",
-        campaignStatus,
-        total,
-        queued,
-        sent,
-        delivered,
-        failed,
-        group.createdAt
-      );
+  run(
+    `
+      INSERT INTO campaigns (
+        id, template_name, language_code, status,
+        total, queued, sent, delivered, failed, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        template_name = COALESCE(NULLIF(campaigns.template_name, ''), excluded.template_name),
+        language_code = COALESCE(campaigns.language_code, excluded.language_code),
+        status = excluded.status,
+        created_at = CASE
+          WHEN datetime(campaigns.created_at) IS NULL AND datetime(excluded.created_at) IS NOT NULL
+          THEN excluded.created_at
+          ELSE campaigns.created_at
+        END,
+        updated_at = excluded.updated_at
+    `,
+    [
+      group.id,
+      group.templateName || "unknown",
+      group.languageCode || "en_US",
+      initialStatus,
+      group.createdAt,
+      nowIso
+    ]
+  );
 
-      for (const row of group.rows) {
-        insertRecipient.run(
-          row.id,
-          row.campaignId,
-          row.templateName,
-          row.languageCode,
-          row.phone,
-          row.params,
-          row.status,
+  for (const row of group.rows) {
+    run(
+      `
+        INSERT INTO campaign_recipients (
+          id, campaign_id, template_name, language_code, phone, params,
+          status, message_id, retry_count, error_reason,
+          campaign_created_at, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          template_name = excluded.template_name,
+          language_code = excluded.language_code,
+          phone = excluded.phone,
+          params = excluded.params,
+          status = excluded.status,
+          message_id = excluded.message_id,
+          retry_count = excluded.retry_count,
+          error_reason = excluded.error_reason,
+          campaign_created_at = excluded.campaign_created_at,
+          updated_at = excluded.updated_at
+        WHERE excluded.updated_at >= campaign_recipients.updated_at
+      `,
+      [
+        row.id,
+        row.campaignId,
+        row.templateName,
+        row.languageCode,
+        row.phone,
+        row.params,
+        row.status,
+        row.messageId,
+        row.retryCount,
+        row.errorReason,
+        row.campaignCreatedAt,
+        row.createdAt,
+        row.updatedAt
+      ]
+    );
+
+    if (row.messageId) {
+      run(
+        `
+          INSERT INTO messages (id, campaign_id, phone, status, retry_count, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            phone = COALESCE(NULLIF(excluded.phone, ''), messages.phone),
+            status = excluded.status,
+            retry_count = excluded.retry_count
+        `,
+        [
           row.messageId,
+          row.campaignId,
+          row.phone,
+          row.status,
           row.retryCount,
-          row.errorReason,
-          row.campaignCreatedAt,
-          row.createdAt,
-          row.updatedAt
-        );
+          row.createdAt
+        ]
+      );
+    }
+  }
 
-        if (row.messageId) {
-          insertMessage.run(
-            row.messageId,
-            row.campaignId,
-            row.phone,
-            row.status,
-            row.retryCount,
-            row.createdAt
-          );
-        }
-      }
+  recomputeCampaignMetrics(group.id);
+}
+
+function hydrateRowsIntoSqlite(rawRows) {
+  const { campaignsMap, recordCount } = groupHydratedRows(rawRows);
+
+  if (recordCount === 0) {
+    return { campaignsRestored: 0, recordsRestored: 0 };
+  }
+
+  const runTransaction = transaction(() => {
+    for (const group of campaignsMap.values()) {
+      persistHydratedCampaignGroup(group);
     }
   });
 
@@ -311,7 +407,7 @@ function hydrateRowsIntoSqlite(rawRows) {
 
   return {
     campaignsRestored: campaignsMap.size,
-    recordsRestored: normalized.length
+    recordsRestored: recordCount
   };
 }
 
@@ -331,7 +427,8 @@ async function hydrateCampaignsFromSheet() {
     console.log("[campaign sheet] Reading campaign history from Google Sheet...");
     const response = await fetch(readUrl.toString(), {
       method: "GET",
-      redirect: "follow"
+      redirect: "follow",
+      signal: AbortSignal.timeout(15000)
     });
 
     const payload = await response.json().catch(() => null);
@@ -372,6 +469,7 @@ module.exports = {
   getCampaignSheetWebhookUrl,
   enqueueCampaignSheetUpsert,
   flushCampaignSheetQueue,
+  tombstoneRowsInSheet,
   hydrateCampaignsFromSheet,
   hydrateRowsIntoSqlite
 };
