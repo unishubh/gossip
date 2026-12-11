@@ -62,8 +62,12 @@ async function sendTestMessage(req, res) {
         defaultCountryCode: settings.defaultCountryCode
       });
     } else {
+      const normalizedBody =
+        body.type === "text" && typeof body.text === "string"
+          ? { ...body, text: { body: body.text } }
+          : body;
       result = await sendWhatsAppMessage({
-        ...body,
+        ...normalizedBody,
         defaultCountryCode: settings.defaultCountryCode
       });
     }

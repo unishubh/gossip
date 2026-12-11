@@ -158,10 +158,20 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [authState.checking, authState.unlocked, hasActiveCampaign, activeView, silentRefreshCampaigns]);
 
+  const handleSelectView = useCallback((nextView) => {
+    setActiveView(nextView);
+    if (nextView !== "test") {
+      setCampaignDraft((prev) =>
+        prev.returnToCreateFromTest
+          ? { ...prev, returnToCreateFromTest: false }
+          : prev
+      );
+    }
+  }, []);
   const handleOpenMonitor = useCallback((campaignId) => {
     setMonitorId(campaignId || "");
-    setActiveView("monitor");
-  }, []);
+    handleSelectView("monitor");
+  }, [handleSelectView]);
 
   const viewMeta = VIEW_HEADERS[activeView] || VIEW_HEADERS.campaigns;
   const apiStatusLabel = authState.checking
@@ -181,7 +191,7 @@ export default function App() {
     <div className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
       <Sidebar
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
@@ -209,7 +219,7 @@ export default function App() {
             <button
               type="button"
               className="action-pill-button"
-              onClick={() => setActiveView("create")}
+              onClick={() => handleSelectView("create")}
             >
               + New Campaign
             </button>

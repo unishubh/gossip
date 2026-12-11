@@ -14,9 +14,10 @@ function buildHeaderComponent(headerConfig, isNamed) {
   const format = String(headerConfig.format).toUpperCase();
 
   if (format === "TEXT") {
+    const rawTextParam = headerConfig.textParam ?? headerConfig.text;
     const textParam =
-      headerConfig.textParam !== undefined && headerConfig.textParam !== null
-        ? String(headerConfig.textParam).trim()
+      rawTextParam !== undefined && rawTextParam !== null
+        ? String(rawTextParam).trim()
         : "";
     if (!textParam) {
       return null;
