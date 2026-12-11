@@ -664,6 +664,7 @@ pre,
 /* Filter Chips */
 .filter-chips {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
   background: rgba(0, 0, 0, 0.25);
@@ -782,10 +783,11 @@ pre,
 }
 
 .icon-copy-btn {
-  display: grid;
+  display: inline-grid;
   place-items: center;
-  width: 1.1rem;
+  min-width: 1.1rem;
   height: 1.1rem;
+  padding: 0 0.15rem;
   color: var(--text-muted);
   transition: color 140ms ease;
 }
@@ -1341,11 +1343,10 @@ pre,
 .records-table-head,
 .records-table-row {
   display: grid;
-  grid-template-columns: 150px 115px minmax(140px, 1.2fr) 150px 75px minmax(150px, 1.2fr) 150px;
+  grid-template-columns: 155px 115px minmax(140px, 1fr) minmax(180px, 1.3fr) 135px;
   align-items: center;
   gap: 0.75rem;
   padding: 0.75rem 1rem;
-  min-width: 920px;
 }
 
 .records-table-head {
@@ -1368,12 +1369,14 @@ pre,
 }
 
 .record-params-cell,
-.record-error-cell {
+.record-details-cell {
   color: var(--text-secondary);
   word-break: break-word;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
 }
 
-.record-error-cell {
+.record-details-cell.is-error {
   color: #fca5a5;
   font-size: 0.78rem;
 }
@@ -2081,13 +2084,20 @@ pre,
 
 .monitor-search-box {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   width: 440px;
+  max-width: 100%;
+}
+
+.monitor-search-box .select-input,
+.monitor-id-input {
+  min-width: 0;
+  flex: 1;
 }
 
 .monitor-id-input {
-  flex: 1;
   background: rgba(0, 0, 0, 0.35);
   border: 1px solid var(--panel-border);
   border-radius: 0.75rem;
@@ -2145,8 +2155,10 @@ pre,
 
 .gauge-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 1rem;
 }
 
 .sub-label {
@@ -2162,6 +2174,7 @@ pre,
   font-weight: 800;
   color: #ffffff;
   margin-top: 0.2rem;
+  overflow-wrap: anywhere;
 }
 
 .status-live-beacon {
@@ -2236,8 +2249,10 @@ pre,
 
 .id-copy-inline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+  max-width: 100%;
 }
 
 .id-code {
@@ -2246,6 +2261,9 @@ pre,
   background: rgba(0, 0, 0, 0.3);
   padding: 0.2rem 0.5rem;
   border-radius: 0.4rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .copy-mini-btn {
@@ -2759,10 +2777,15 @@ pre,
   border: 1px solid transparent;
 }
 
-.icon-delete-btn:hover {
+.icon-delete-btn:hover:not(:disabled) {
   color: #f87171;
   background: rgba(239, 68, 68, 0.12);
   border-color: rgba(239, 68, 68, 0.25);
+}
+
+.icon-delete-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .control-actions-bar {
@@ -2952,6 +2975,8 @@ pre,
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .mobile-card-top {
@@ -2959,6 +2984,7 @@ pre,
     justify-content: space-between;
     align-items: flex-start;
     gap: 0.5rem;
+    min-width: 0;
   }
 
   .mobile-card-stats {
