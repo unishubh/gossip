@@ -158,16 +158,22 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, [authState.checking, authState.unlocked, hasActiveCampaign, activeView, silentRefreshCampaigns]);
 
-  const handleSelectView = useCallback((nextView) => {
-    setActiveView(nextView);
-    if (nextView !== "test") {
-      setCampaignDraft((prev) =>
-        prev.returnToCreateFromTest
-          ? { ...prev, returnToCreateFromTest: false }
-          : prev
-      );
-    }
-  }, []);
+  const handleSelectView = useCallback(
+    (nextView) => {
+      setActiveView(nextView);
+      if (nextView !== "test") {
+        setCampaignDraft((prev) =>
+          prev.returnToCreateFromTest
+            ? { ...prev, returnToCreateFromTest: false }
+            : prev
+        );
+      }
+      if (authState.unlocked && (nextView === "campaigns" || nextView === "monitor")) {
+        refreshCampaigns({ silent: true });
+      }
+    },
+    [authState.unlocked, refreshCampaigns]
+  );
   const handleOpenMonitor = useCallback((campaignId) => {
     setMonitorId(campaignId || "");
     handleSelectView("monitor");

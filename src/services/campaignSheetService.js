@@ -179,6 +179,16 @@ async function tombstoneRowsInSheet(deletedRows) {
   await flushCampaignSheetQueue({ rethrowOnError: true });
 }
 
+function toIsoTimestamp(value, fallback) {
+  const raw = String(value || "").trim();
+  if (!raw) return fallback;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return raw;
+}
+
 function normalizeIncomingSheetRow(raw) {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -215,12 +225,12 @@ function normalizeIncomingSheetRow(raw) {
     messageId: String(lookup.messageid || "").trim() || null,
     retryCount: Number(lookup.retrycount ?? lookup.retries ?? 0) || 0,
     errorReason: String(lookup.errorreason || lookup.error || "").trim() || null,
-    campaignCreatedAt:
-      String(lookup.campaigncreatedat || lookup.createdat || "").trim() ||
-      nowIso,
-    createdAt: String(lookup.createdat || "").trim() || nowIso,
-    updatedAt:
-      String(lookup.updatedat || lookup.createdat || "").trim() || nowIso
+    campaignCreatedAt: toIsoTimestamp(
+      lookup.campaigncreatedat || lookup.createdat,
+      nowIso
+    ),
+    createdAt: toIsoTimestamp(lookup.createdat, nowIso),
+    updatedAt: toIsoTimestamp(lookup.updatedat || lookup.createdat, nowIso)
   };
 }
 
@@ -299,6 +309,11 @@ function persistHydratedCampaignGroup(group) {
         template_name = COALESCE(NULLIF(campaigns.template_name, ''), excluded.template_name),
         language_code = COALESCE(campaigns.language_code, excluded.language_code),
         status = excluded.status,
+        created_at = CASE
+          WHEN datetime(campaigns.created_at) IS NULL AND datetime(excluded.created_at) IS NOT NULL
+          THEN excluded.created_at
+          ELSE campaigns.created_at
+        END,
         updated_at = excluded.updated_at
     `,
     [
